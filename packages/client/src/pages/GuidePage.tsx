@@ -90,6 +90,10 @@ function TopicBody({ id }: { id: TopicId }) {
             스푼 런처를 켠 검은 창(터미널)이 켜져 있는 동안만 쓸 수 있어요. 끄려면 그 창을 닫거나 <b>Ctrl + C</b>를 눌러요.
             다시 켜려면 <b>start-spoon.bat</b>을 한 번 더 실행하면 돼요. 대화는 그대로 남아 있어요.
           </p>
+          <p>
+            휴대폰(안드로이드)에 설치했다면 Termux 앱이 그 검은 창이에요. 끄려면 화면 아래 <b>CTRL</b>을 누른 채 <b>C</b>,
+            다시 켜려면 Termux에서 <b>spoon</b>을 입력하거나 홈 화면의 스푼런처 위젯을 누르면 돼요.
+          </p>
           <GoButton onClick={() => setOnboardingOpen(true)}>연결 가이드 열기</GoButton>
         </>
       );

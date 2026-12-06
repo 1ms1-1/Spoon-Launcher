@@ -26,7 +26,7 @@ export function App() {
       .catch((e: unknown) =>
         showBootError(
           e instanceof TypeError
-            ? "PC에서 start-spoon.bat 창이 켜져 있는지 확인해 주세요. 휴대폰이라면 PC와 같은 와이파이인지도 봐 주세요."
+            ? "PC에서 start-spoon.bat 창이 켜져 있는지 확인해 주세요. 휴대폰에 설치했다면 Termux에서 spoon 을 입력해 켜고, PC에 접속하는 중이라면 같은 와이파이인지도 봐 주세요."
             : e instanceof Error
               ? e.message
               : undefined
