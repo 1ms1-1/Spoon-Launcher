@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { estimateTokens, type AppSettings, type Chat } from "@spoon/shared";
+import { estimateTokens, lastSummarizedSeq, rawHistoryStart, type AppSettings, type Chat } from "@spoon/shared";
 import { api } from "../store/api";
 import { shortConnectionLabels } from "../store/connectionNames";
 import { currentMemoryLevel, MEMORY_LEVELS, planMemorySend } from "../store/memoryPlan";
@@ -309,7 +309,14 @@ function MemoryTab({
 
   const plan = useMemo(() => planMemorySend(memories, settings, chat.memoryEnabled), [memories, settings, chat.memoryEnabled]);
   const visible = messages.filter((m) => !m.hidden);
-  const rawCount = settings.memoryRecentRawLogs > 0 ? Math.min(settings.memoryRecentRawLogs, visible.length) : visible.length;
+  // Same rule as the server: messages not yet summarized always go raw, and with memory off everything does.
+  const rawCount =
+    visible.length -
+    rawHistoryStart(visible, {
+      memoryEnabled: chat.memoryEnabled,
+      rawLimit: settings.memoryRecentRawLogs,
+      lastSummarizedSeq: lastSummarizedSeq(memories),
+    });
   const rawTokens = useMemo(
     () => (rawCount > 0 ? visible.slice(-rawCount) : []).reduce((s, m) => s + estimateTokens(m.content) + 4, 0),
     [messages, rawCount]
@@ -406,7 +413,7 @@ function MemoryTab({
             min={0}
             max={40}
             format={(v) => (v === 0 ? "전부" : `${v}개`)}
-            hint="최근 이만큼은 요약하지 않고 대화 원문 그대로 보내요. 0이면 모델이 받을 수 있는 만큼 보내요."
+            hint="최근 이만큼은 요약하지 않고 대화 원문 그대로 보내요. 아직 요약되지 않은 메시지는 이 수를 넘어도 원문으로 보내요. 0이면 모델이 받을 수 있는 만큼 보내요."
             onCommit={(v) => save({ memoryRecentRawLogs: v })}
           />
           <SliderRow
@@ -433,7 +440,7 @@ function MemoryTab({
             min={2}
             max={15}
             format={(v) => `요약 ${v}개마다`}
-            hint="오래된 요약이 이만큼 쌓이면 긴 줄거리 하나로 묶어요. 묶인 요약은 지우지 않고 보관해요."
+            hint="오래된 요약이 이만큼 쌓이면 긴 줄거리 하나로 묶어요. 줄거리가 많아지면 오래된 줄거리끼리 '앞 이야기' 하나로 한 번 더 묶어요. 묶인 카드는 지우지 않고 보관해요."
             onCommit={(v) => save({ memoryFoldShortCount: v })}
           />
           <SliderRow
@@ -443,7 +450,7 @@ function MemoryTab({
             max={8000}
             step={250}
             format={(v) => `${v.toLocaleString()} 토큰`}
-            hint="넘치면 오래된 요약부터 빠져요. 크게 잡을수록 잘 기억하지만 요금이 조금 더 들어요."
+            hint="넘치면 가장 오래된 줄거리부터 빠지고, 최근 일은 끝까지 남아요. 크게 잡을수록 잘 기억하지만 요금이 조금 더 들어요."
             onCommit={(v) => save({ memoryMaxTokens: v })}
           />
 

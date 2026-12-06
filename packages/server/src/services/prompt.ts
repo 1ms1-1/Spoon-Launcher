@@ -2,6 +2,10 @@ import {
   applyRegexRules,
   estimateTokens,
   expandMacros,
+  lastSummarizedSeq,
+  memoryLine,
+  pickMemoriesForPrompt,
+  rawHistoryStart,
   regexRulesFor,
   renderTemplate,
   type ChatMode,
@@ -14,6 +18,7 @@ import { getDb } from "../core/db.js";
 import { parseIdList } from "../core/id-list.js";
 import { getAppSettings } from "../core/settings.js";
 import { outputLanguageRule } from "./output-language.js";
+import { rowToMemory } from "./memory.js";
 import { listRegexRules } from "./regex.js";
 import type { LlmMessage } from "./providers.js";
 import { formatSceneBoardForPrompt, parseSceneBoard } from "./scene-board.js";
@@ -233,42 +238,15 @@ export function assembleChatPrompt(opts: {
     }
   }
 
-  // Memory injection (respects archived, memoryLongEnabled, memoryRecentShortCount & memoryMaxTokens budget)
-  const activeMemoryIds: string[] = [];
-  let memoryText = "";
+  // Memory injection: within the memory token budget, the newest story wins (see pickMemoriesForPrompt).
   const appSettings = getAppSettings();
-  if (chat.memory_enabled) {
-    const recentLimit = Math.max(1, appSettings.memoryRecentShortCount || 5);
-    const maxMemTokens = Math.max(400, appSettings.memoryMaxTokens || 2500);
-
-    const memRows = db
-      .prepare("SELECT * FROM memories WHERE chat_id = ? AND archived = 0 ORDER BY kind DESC, to_seq ASC, created_at ASC")
-      .all(opts.chatId) as Array<Record<string, unknown>>;
-    const longCards = appSettings.memoryLongEnabled ? memRows.filter((r) => r.kind === "long") : [];
-    const shortCards = memRows.filter((r) => r.kind === "short");
-    const autoShorts = shortCards.filter((r) => r.source !== "manual");
-    const manualShorts = shortCards.filter((r) => r.source === "manual");
-    const recentAutoShort = autoShorts.slice(-recentLimit);
-    const recentIds = new Set(recentAutoShort.map((r) => String(r.id)));
-    const extraPinnedShort = autoShorts.filter((r) => Boolean(r.pinned) && !recentIds.has(String(r.id)));
-
-    // Priority: long summaries -> manual & pinned short -> recent auto short, capped by memoryMaxTokens
-    const ordered = [...longCards, ...manualShorts, ...extraPinnedShort, ...recentAutoShort];
-    const lines: string[] = [];
-    let usedMemTok = 0;
-    for (const m of ordered) {
-      const tag = m.kind === "long" ? "[장기 줄거리]" : "[단기 요약]";
-      const line = `${tag} ${m.title}: ${m.summary}`;
-      const tok = estimateTokens(line) + 2;
-      if (usedMemTok + tok > maxMemTokens && lines.length > 0) continue;
-      usedMemTok += tok;
-      activeMemoryIds.push(String(m.id));
-      lines.push(line);
-    }
-    if (lines.length > 0) {
-      memoryText = `<memory>\n${lines.join("\n")}\n</memory>`;
-    }
-  }
+  const memoryCards = (
+    db.prepare("SELECT * FROM memories WHERE chat_id = ?").all(opts.chatId) as Array<Record<string, unknown>>
+  ).map(rowToMemory);
+  const memoryPick = pickMemoriesForPrompt(memoryCards, appSettings, Boolean(chat.memory_enabled));
+  const activeMemoryIds = memoryPick.cards.map((m) => m.id);
+  const memoryText =
+    memoryPick.cards.length > 0 ? `<memory>\n${memoryPick.cards.map(memoryLine).join("\n")}\n</memory>` : "";
 
   // Scene Board (Zero-cost memory helper: scene/date/D-Day, in-scene cast & outfit/relation, open promises)
   const sceneBoardText = formatSceneBoardForPrompt(parseSceneBoard(chat.scene_board));
@@ -517,8 +495,13 @@ export function assembleChatPrompt(opts: {
 
   const historyMessages: LlmMessage[] = [];
   let used = 0;
-  const rawLimit = appSettings.memoryRecentRawLogs ?? 0;
-  const rawWindow = rawLimit > 0 ? rawMessages.slice(-rawLimit) : rawMessages;
+  const rawWindow = rawMessages.slice(
+    rawHistoryStart(rawMessages, {
+      memoryEnabled: Boolean(chat.memory_enabled),
+      rawLimit: appSettings.memoryRecentRawLogs ?? 0,
+      lastSummarizedSeq: lastSummarizedSeq(memoryCards),
+    })
+  );
   for (let i = rawWindow.length - 1; i >= 0; i--) {
     const m = rawWindow[i];
     const role = m.role === "assistant" ? "assistant" : m.role === "system" ? "system" : "user";

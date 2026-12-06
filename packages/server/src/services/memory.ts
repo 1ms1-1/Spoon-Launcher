@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
-import type { MemoryCard } from "@spoon/shared";
+import { memoryLineTokens, type MemoryCard } from "@spoon/shared";
 import { getDb, nowIso } from "../core/db.js";
 import { emitEvent } from "../core/events.js";
+import { pushServerLog } from "../core/logger.js";
 import { getAppSettings } from "../core/settings.js";
 import { resolveModelConfig, streamCompletion } from "./providers.js";
 import { mergeSceneBoardPatch, parseSceneBoard, type BoardPatchPayload } from "./scene-board.js";
@@ -89,6 +90,41 @@ function buildLongSystemPrompt(): string {
   return `여러 단기 장면 요약을 하나의 장기 줄거리 단락으로 압축해 주세요. 중요한 사건·관계 변화·약속·떡밥을 빠뜨리지 말고 간결하게 정리하세요. JSON으로만 답하세요: {"title": "장기 줄거리 제목(20자 이내)", "summary": "핵심 관계·사건 압축(4~7문장)", "keywords": ["핵심키워드"]}${extraGuide}`;
 }
 
+function buildStorySoFarPrompt(): string {
+  const settings = getAppSettings();
+  const extraGuide = settings.memoryCustomInstruction?.trim()
+    ? `\n추가 사용자 요약 지침: ${settings.memoryCustomInstruction.trim()}`
+    : "";
+  return `아래는 지금까지의 이야기를 시간 순서대로 정리한 장기 줄거리들입니다. 이것을 하나의 '앞 이야기' 단락으로 다시 압축해 주세요. 지금의 관계, 아직 지키지 않은 약속, 풀리지 않은 떡밥, 인물에게 일어난 큰 변화는 반드시 남기고, 지나간 세부 묘사는 줄이세요. JSON으로만 답하세요: {"title": "앞 이야기 제목(20자 이내)", "summary": "지금까지의 줄거리(5~8문장)", "keywords": ["핵심키워드"]}${extraGuide}`;
+}
+
+/** The last message an automatic scene summary covers. Cards written by hand summarize nothing, so they don't count. */
+function lastSummarizedSeqOf(chatId: string): number {
+  const row = getDb()
+    .prepare("SELECT MAX(to_seq) as max_seq FROM memories WHERE chat_id = ? AND kind = 'short' AND source != 'manual'")
+    .get(chatId) as { max_seq: number | null };
+  return Number(row?.max_seq ?? 0);
+}
+
+/** Room for the whole conversation the summarizer reads at once (about 20k tokens of Korean at most). */
+const TRANSCRIPT_CHARS = 30000;
+
+/**
+ * The conversation as the summarizer reads it. A reply is read whole up to its share of the room
+ * (3,000 letters each for ten messages); a longer one keeps its start and its end, where scenes
+ * usually turn.
+ */
+export function summaryTranscript(msgs: Array<{ sender_name: string; content: string }>): string {
+  const per = Math.max(600, Math.min(6000, Math.floor(TRANSCRIPT_CHARS / Math.max(1, msgs.length))));
+  return msgs
+    .map((m) => {
+      const text = m.content.replace(/\s+/g, " ").trim();
+      const clipped = text.length <= per ? text : `${text.slice(0, Math.floor(per * 0.7))} … ${text.slice(-Math.floor(per * 0.3))}`;
+      return `${m.sender_name}: ${clipped}`;
+    })
+    .join("\n");
+}
+
 export async function maybeAutoSummarize(chatId: string): Promise<MemoryCard | null> {
   const db = getDb();
   const chat = db.prepare("SELECT * FROM chats WHERE id = ?").get(chatId) as Record<string, unknown> | undefined;
@@ -97,10 +133,7 @@ export async function maybeAutoSummarize(chatId: string): Promise<MemoryCard | n
   const settings = getAppSettings();
   const interval = Math.max(2, settings.memoryIntervalTurns || 10);
 
-  const lastMem = db
-    .prepare("SELECT MAX(to_seq) as max_seq FROM memories WHERE chat_id = ? AND kind = 'short'")
-    .get(chatId) as { max_seq: number | null };
-  const fromAfter = Number(lastMem?.max_seq ?? 0);
+  const fromAfter = lastSummarizedSeqOf(chatId);
 
   const unsummarized = db
     .prepare(
@@ -117,10 +150,7 @@ export async function maybeAutoSummarize(chatId: string): Promise<MemoryCard | n
 
 export async function forceSummarizeNow(chatId: string): Promise<MemoryCard | null> {
   const db = getDb();
-  const lastMem = db
-    .prepare("SELECT MAX(to_seq) as max_seq FROM memories WHERE chat_id = ? AND kind = 'short'")
-    .get(chatId) as { max_seq: number | null };
-  const fromAfter = Number(lastMem?.max_seq ?? 0);
+  const fromAfter = lastSummarizedSeqOf(chatId);
 
   const unsummarized = db
     .prepare(
@@ -148,9 +178,7 @@ async function summarizeRange(
       .get(chatId) as Record<string, unknown> | undefined;
     if (!chat) return null;
 
-    const transcript = msgs
-      .map((m) => `${m.sender_name}: ${m.content.replace(/\s+/g, " ").slice(0, 700)}`)
-      .join("\n");
+    const transcript = summaryTranscript(msgs);
 
     const currentBoard = parseSceneBoard(chat.scene_board);
     const shouldSyncBoard = currentBoard.enabled && currentBoard.autoSyncWithSummary;
@@ -247,8 +275,11 @@ async function maybeFoldLongTerm(chatId: string, charName: string, force: boolea
   const settings = getAppSettings();
   const foldCount = Math.max(2, settings.memoryFoldShortCount || 5);
 
+  // Cards written by hand stay as they are; only automatic scene summaries are folded.
   const shorts = db
-    .prepare("SELECT * FROM memories WHERE chat_id = ? AND kind = 'short' AND archived = 0 ORDER BY to_seq ASC, created_at ASC")
+    .prepare(
+      "SELECT * FROM memories WHERE chat_id = ? AND kind = 'short' AND archived = 0 AND source != 'manual' ORDER BY to_seq ASC, created_at ASC"
+    )
     .all(chatId) as Array<Record<string, unknown>>;
 
   if (!force && shorts.length < foldCount) return null;
@@ -295,6 +326,90 @@ async function maybeFoldLongTerm(chatId: string, charName: string, force: boolea
   // Move folded short cards into 숨김·보관 (archived=1) instead of deleting them
   const archiveStmt = db.prepare("UPDATE memories SET archived = 1 WHERE id = ? AND pinned = 0");
   for (const m of toFold) archiveStmt.run(m.id as string);
+
+  try {
+    await maybeFoldStorySoFar(chatId, charName);
+  } catch (e) {
+    // The new long summary is saved either way; folding is tried again after the next one.
+    pushServerLog("error", "memory", `앞 이야기 정리 실패: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  return {
+    id,
+    chatId,
+    kind: "long",
+    fromSeq,
+    toSeq,
+    title: parsed.title,
+    summary: parsed.summary,
+    keywords: parsed.keywords,
+    pinned: true,
+    archived: false,
+    source: "auto",
+    createdAt: now,
+  };
+}
+
+/**
+ * Third tier. Long summaries pile up in a long story; once they take more than half of the memory
+ * budget, the older half (two at least) is folded into one '앞 이야기' card, so the recent scene
+ * summaries keep their room. An earlier 앞 이야기 is the oldest long card, so it is folded in again.
+ */
+export async function maybeFoldStorySoFar(chatId: string, charName: string): Promise<MemoryCard | null> {
+  const db = getDb();
+  const settings = getAppSettings();
+  if (!settings.memoryLongEnabled) return null;
+  const budget = Math.max(400, settings.memoryMaxTokens || 2500);
+
+  const longs = (
+    db
+      .prepare(
+        "SELECT * FROM memories WHERE chat_id = ? AND kind = 'long' AND archived = 0 AND source != 'manual' ORDER BY to_seq ASC, created_at ASC"
+      )
+      .all(chatId) as Array<Record<string, unknown>>
+  ).map(rowToMemory);
+  if (longs.length < 3) return null;
+  const longTokens = longs.reduce((s, m) => s + memoryLineTokens(m), 0);
+  if (longTokens <= budget / 2) return null;
+
+  const toFold = longs.slice(0, Math.max(2, Math.floor(longs.length / 2)));
+  const combined = toFold.map((m) => `[메시지 ${m.fromSeq}-${m.toSeq}] ${m.title}: ${m.summary}`).join("\n");
+
+  const model = resolveModelConfig(settings.memoryModelConfigId || null, true);
+  const res = await streamCompletion({
+    model,
+    messages: [
+      { role: "system", content: buildStorySoFarPrompt() },
+      { role: "user", content: combined },
+    ],
+    temperature: 0.25,
+    maxTokens: 900,
+    demoMeta: { charName, userName: "유저", mode: "rp", purpose: "memory" },
+  });
+
+  recordLedger({
+    chatId,
+    purpose: "memory_fold",
+    modelName: res.modelName,
+    inputTokens: res.inputTokens,
+    outputTokens: res.outputTokens,
+    reasoningTokens: res.reasoningTokens,
+    costUsd: res.costUsd,
+  });
+
+  const parsed = parseJsonLoose(res.content, charName);
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  const fromSeq = toFold[0].fromSeq;
+  const toSeq = toFold[toFold.length - 1].toSeq;
+  db.prepare(
+    `INSERT INTO memories (id, chat_id, kind, from_seq, to_seq, title, summary, keywords, pinned, archived, source, created_at)
+     VALUES (?, ?, 'long', ?, ?, ?, ?, ?, 1, 0, 'auto', ?)`
+  ).run(id, chatId, fromSeq, toSeq, parsed.title, parsed.summary, JSON.stringify(parsed.keywords), now);
+
+  // Long cards are pinned when made, so they are put away regardless of the pin.
+  const archiveStmt = db.prepare("UPDATE memories SET archived = 1 WHERE id = ?");
+  for (const m of toFold) archiveStmt.run(m.id);
 
   return {
     id,
@@ -345,9 +460,7 @@ export async function regenerateMemory(memoryId: string): Promise<MemoryCard | n
       // Fallback: polish existing summary text
       userContent = `${cur.title}: ${cur.summary}`;
     } else {
-      userContent = msgs
-        .map((m) => `${m.sender_name}: ${m.content.replace(/\s+/g, " ").slice(0, 700)}`)
-        .join("\n");
+      userContent = summaryTranscript(msgs);
     }
     const built = buildShortSystemPrompt();
     systemPrompt = built.system;
@@ -356,10 +469,12 @@ export async function regenerateMemory(memoryId: string): Promise<MemoryCard | n
     const childShorts = db
       .prepare(
         `SELECT from_seq, to_seq, title, summary FROM memories
-         WHERE chat_id = ? AND kind = 'short' AND from_seq >= ? AND to_seq <= ?
+         WHERE chat_id = ? AND kind = 'short' AND source != 'manual' AND from_seq >= ? AND to_seq <= ?
          ORDER BY to_seq ASC`
       )
       .all(chatId, fromSeq, toSeq) as Array<{ from_seq: number; to_seq: number; title: string; summary: string }>;
+    // A card that spans more than one fold is an 앞 이야기 (story so far).
+    const storySoFar = childShorts.length > Math.max(2, getAppSettings().memoryFoldShortCount || 5);
 
     if (childShorts.length > 0) {
       userContent = childShorts
@@ -376,11 +491,11 @@ export async function regenerateMemory(memoryId: string): Promise<MemoryCard | n
         .all(chatId, fromSeq, toSeq) as Array<{ seq: number; sender_name: string; content: string }>;
       userContent =
         msgs.length > 0
-          ? msgs.map((m) => `${m.sender_name}: ${m.content.replace(/\s+/g, " ").slice(0, 500)}`).join("\n")
+          ? summaryTranscript(msgs)
           : `${cur.title}: ${cur.summary}`;
     }
-    systemPrompt = buildLongSystemPrompt();
-    maxTokens = 750;
+    systemPrompt = storySoFar ? buildStorySoFarPrompt() : buildLongSystemPrompt();
+    maxTokens = storySoFar ? 900 : 750;
   }
 
   const res = await streamCompletion({

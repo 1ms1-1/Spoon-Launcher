@@ -19,11 +19,21 @@ import {
 import { listRegexRules } from "./services/regex.js";
 import { anthropicMaxTokensFromError, httpErrorHint } from "./services/providers.js";
 import { getAppSettings, patchAppSettings } from "./core/settings.js";
-import { cleanHubTopics, hubTagLabel, hubTopicForLabel, regexRulesFor, renderTemplate, stripHtmlComments } from "@spoon/shared";
+import {
+  cleanHubTopics,
+  hubTagLabel,
+  hubTopicForLabel,
+  pickMemoriesForPrompt,
+  rawHistoryStart,
+  regexRulesFor,
+  renderTemplate,
+  stripHtmlComments,
+} from "@spoon/shared";
 import { subscribeEvents, type SpoonServerEvent } from "./core/events.js";
 import { getIllustrationStatus, insertIllustrationMessage, maybeStartAutoIllustration } from "./services/auto-illustration.js";
 import { getRunningJob } from "./services/generation-jobs.js";
 import { resolveModelPrice, setPriceCatalogForTests } from "./services/pricing-catalog.js";
+import { maybeFoldStorySoFar, summaryTranscript } from "./services/memory.js";
 import { assembleChatPrompt } from "./services/prompt.js";
 import { mergeSceneBoardPatch } from "./services/scene-board.js";
 import {
@@ -1871,5 +1881,142 @@ describe("Spoon Launcher Server Integration", () => {
     assert.equal(v5.parameters.v4_negative_prompt?.caption.base_caption, base.negativePrompt);
     const v3 = buildNovelaiRequestBody("1girl", { ...base, model: "nai-diffusion-3" }, 7) as { parameters: Record<string, unknown> };
     assert.equal(v3.parameters.v4_prompt, undefined);
+  });
+
+  it("memory: over budget the newest story stays, and nothing falls between summaries and the raw log", () => {
+    const card = (id: string, kind: "short" | "long", toSeq: number) => ({
+      id,
+      kind,
+      toSeq,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      title: id,
+      summary: "가".repeat(300),
+      pinned: kind === "long",
+      archived: false,
+      source: "auto" as const,
+    });
+    const cards = [
+      ...[50, 100, 150, 200, 250].map((n) => card(`L${n}`, "long", n)),
+      ...[260, 270, 280].map((n) => card(`S${n}`, "short", n)),
+    ];
+    const pick = pickMemoriesForPrompt(cards, { memoryRecentShortCount: 3, memoryMaxTokens: 1000, memoryLongEnabled: true });
+    // Recent scene summaries first, then the newest long one that still fits; prompt order stays oldest first.
+    assert.deepEqual(
+      pick.cards.map((c) => c.id),
+      ["L250", "S260", "S270", "S280"]
+    );
+    assert.ok(pick.tokens <= 1000);
+
+    const msgs = Array.from({ length: 10 }, (_, i) => ({ seq: i + 1 }));
+    // Summaries cover 1-4, the raw log limit is 3: messages 5-10 are in no summary, so all of them go raw.
+    assert.equal(rawHistoryStart(msgs, { memoryEnabled: true, rawLimit: 3, lastSummarizedSeq: 4 }), 4);
+    assert.equal(rawHistoryStart(msgs, { memoryEnabled: true, rawLimit: 3, lastSummarizedSeq: 10 }), 7);
+    // Memory off: no summaries at all, so the limit doesn't apply (the context limit still trims).
+    assert.equal(rawHistoryStart(msgs, { memoryEnabled: false, rawLimit: 3, lastSummarizedSeq: 0 }), 0);
+  });
+
+  it("memory: the summarizer reads long replies whole, and keeps both ends of a huge one", () => {
+    const reply = `첫장면 ${"나".repeat(2500)} 끝장면`;
+    const ten = Array.from({ length: 10 }, (_, i) => ({ sender_name: i % 2 ? "토오루" : "유저", content: reply }));
+    const text = summaryTranscript(ten);
+    assert.equal(text.split("끝장면").length - 1, 10);
+    assert.ok(!text.includes(" … "));
+
+    const huge = summaryTranscript([{ sender_name: "토오루", content: `첫장면 ${"다".repeat(20000)} 끝장면` }]);
+    assert.ok(huge.includes("첫장면") && huge.includes("끝장면") && huge.includes(" … "));
+    assert.ok(huge.length < 7000);
+  });
+
+  it("memory: a card written by hand doesn't skip messages, and every message not yet summarized goes raw", async () => {
+    const before = getAppSettings();
+    patchAppSettings({ memoryRecentRawLogs: 2, memoryIntervalTurns: 40 });
+    try {
+      const chatRes = await app.request("/api/chats", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ characterId: "char-toru", mode: "rp" }),
+      });
+      const chatId = ((await chatRes.json()) as { data: { id: string } }).data.id;
+      for (let i = 1; i <= 5; i++) {
+        await app.request(`/api/chats/${chatId}/messages`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ role: i % 2 === 1 ? "user" : "assistant", content: `손기억 시험 ${i}번` }),
+        });
+      }
+      await app.request(`/api/chats/${chatId}/memories`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "직접 적은 기억", summary: "둘만의 비밀 약속이 있다" }),
+      });
+      const history = () => assembleChatPrompt({ chatId }).messages.filter((m) => m.role !== "system");
+
+      // Nothing is summarized yet, so all five go raw even though the limit is 2.
+      assert.ok(history().length >= 5);
+
+      // The hand-written card covers the latest message number, but it must not count as a summary.
+      const sum = await app.request(`/api/chats/${chatId}/memories/summarize`, { method: "POST" });
+      assert.equal(sum.status, 200);
+      const mems = ((await (await app.request(`/api/chats/${chatId}/memories`)).json()) as {
+        data: Array<{ kind: string; source: string; archived: boolean }>;
+      }).data;
+      assert.equal(mems.filter((m) => m.kind === "short" && m.source === "auto").length, 1);
+      assert.equal(mems.filter((m) => m.source === "manual" && !m.archived).length, 1);
+
+      // Summarized now: back to the raw log limit.
+      assert.equal(history().length, 2);
+
+      // Memory off in this room: no summaries go, so the whole conversation does.
+      await app.request(`/api/chats/${chatId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ memoryEnabled: false }),
+      });
+      assert.ok(history().length >= 5);
+    } finally {
+      patchAppSettings({ memoryRecentRawLogs: before.memoryRecentRawLogs, memoryIntervalTurns: before.memoryIntervalTurns });
+    }
+  });
+
+  it("memory: once long summaries fill half the budget, the older half folds into one 앞 이야기", async () => {
+    const before = getAppSettings();
+    patchAppSettings({ memoryMaxTokens: 400, memoryLongEnabled: true });
+    try {
+      const chatRes = await app.request("/api/chats", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ characterId: "char-toru", mode: "rp" }),
+      });
+      const chatId = ((await chatRes.json()) as { data: { id: string } }).data.id;
+      const insert = getDb().prepare(
+        `INSERT INTO memories (id, chat_id, kind, from_seq, to_seq, title, summary, keywords, pinned, archived, source, created_at)
+         VALUES (?, ?, 'long', ?, ?, ?, ?, '[]', 1, 0, 'auto', ?)`
+      );
+      [
+        ["fold-1", 1, 50],
+        ["fold-2", 51, 100],
+        ["fold-3", 101, 150],
+      ].forEach(([id, from, to]) => insert.run(id, chatId, from, to, `줄거리 ${id}`, "라".repeat(300), "2026-01-01T00:00:00.000Z"));
+
+      const saga = await maybeFoldStorySoFar(chatId, "토오루");
+      assert.ok(saga);
+      assert.equal(saga.fromSeq, 1);
+      assert.equal(saga.toSeq, 100);
+
+      const rows = getDb()
+        .prepare("SELECT id, archived FROM memories WHERE chat_id = ? AND kind = 'long' ORDER BY to_seq ASC, created_at ASC")
+        .all(chatId) as Array<{ id: string; archived: number }>;
+      const archived = rows.filter((r) => r.archived).map((r) => r.id).sort();
+      assert.deepEqual(archived, ["fold-1", "fold-2"]);
+      assert.deepEqual(
+        rows.filter((r) => !r.archived).map((r) => r.id),
+        [saga.id, "fold-3"]
+      );
+
+      // Two long cards left, under half the budget again: nothing more to fold.
+      assert.equal(await maybeFoldStorySoFar(chatId, "토오루"), null);
+    } finally {
+      patchAppSettings({ memoryMaxTokens: before.memoryMaxTokens, memoryLongEnabled: before.memoryLongEnabled });
+    }
   });
 });

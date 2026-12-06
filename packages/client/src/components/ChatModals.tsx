@@ -3,6 +3,7 @@ import {
   choicePickIds,
   estimateTokens,
   inferIconProvider,
+  lastSummarizedSeq,
   type ChatCostEstimate,
   type MemoryCard,
   type PresetChoiceBlock,
@@ -634,9 +635,7 @@ function MemorySheet({ onClose, initialTab = "short" }: { onClose: () => void; i
     settings.memoryRecentShortCount,
   ]);
 
-  const maxSummarizedSeq = memories
-    .filter((m) => m.kind === "short")
-    .reduce((mx, m) => Math.max(mx, m.toSeq), 0);
+  const maxSummarizedSeq = lastSummarizedSeq(memories);
   const unsummarizedCount = messages.filter((m) => !m.hidden && m.seq > maxSummarizedSeq).length;
 
   const activeMemModel =
@@ -1104,7 +1103,8 @@ function MemorySheet({ onClose, initialTab = "short" }: { onClose: () => void; i
                 style={{ width: "100%", marginTop: 4 }}
               />
               <div className={styles.muted}>
-                0이면 컨텍스트 한도까지 원문을 보내고, 숫자를 지정하면 최신 N개 메시지만 통으로 보냅니다.
+                0이면 컨텍스트 한도까지 원문을 보내고, 숫자를 지정하면 최신 N개 메시지만 통으로 보냅니다. 아직 요약되지 않은
+                메시지는 N개를 넘어도 함께 보내요.
               </div>
             </div>
 
@@ -1152,7 +1152,8 @@ function MemorySheet({ onClose, initialTab = "short" }: { onClose: () => void; i
                 style={{ width: "100%", marginTop: 4 }}
               />
               <div className={styles.muted}>
-                합쳐진 오래된 단기기억은 삭제되지 않고 자동으로 ‘숨김·보관’ 탭으로 이동해요.
+                합쳐진 오래된 단기기억은 삭제되지 않고 자동으로 ‘숨김·보관’ 탭으로 이동해요. 장기 줄거리가 예산의 절반을
+                넘으면 오래된 줄거리끼리 ‘앞 이야기’ 하나로 다시 합쳐요.
               </div>
             </div>
 
@@ -1170,6 +1171,7 @@ function MemorySheet({ onClose, initialTab = "short" }: { onClose: () => void; i
                 onChange={(e) => void updateSettings({ memoryMaxTokens: Number(e.target.value) })}
                 style={{ width: "100%", marginTop: 4 }}
               />
+              <div className={styles.muted}>넘치면 가장 오래된 줄거리부터 빠지고, 최근 요약은 끝까지 남아요.</div>
             </div>
 
             <div>

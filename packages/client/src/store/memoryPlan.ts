@@ -1,4 +1,4 @@
-import { estimateTokens, type AppSettings, type MemoryCard } from "@spoon/shared";
+import { pickMemoriesForPrompt, type AppSettings, type MemoryCard, type MemoryPick } from "@spoon/shared";
 
 type MemorySettings = Pick<
   AppSettings,
@@ -10,56 +10,12 @@ type MemorySettings = Pick<
   | "memoryFoldShortCount"
 >;
 
-export interface MemorySendPlan {
-  /** Memory cards that go out with the next reply. */
-  ids: Set<string>;
-  tokens: number;
-  longCount: number;
-  shortCount: number;
-  longTokens: number;
-  shortTokens: number;
-}
+export type MemorySendPlan = Omit<MemoryPick<MemoryCard>, "cards">;
 
-/** Which memory cards are sent with the next reply. Mirrors the server's prompt builder. */
+/** Which memory cards are sent with the next reply: the same pick the server's prompt builder makes. */
 export function planMemorySend(memories: MemoryCard[], settings: MemorySettings, memoryEnabled: boolean): MemorySendPlan {
-  const ids = new Set<string>();
-  if (!memoryEnabled) return { ids, tokens: 0, longCount: 0, shortCount: 0, longTokens: 0, shortTokens: 0 };
-  const recentLimit = Math.max(1, settings.memoryRecentShortCount || 5);
-  const maxTok = Math.max(400, settings.memoryMaxTokens || 2500);
-
-  const ascActive = [...memories]
-    .filter((m) => !m.archived)
-    .sort((a, b) => a.toSeq - b.toSeq || a.createdAt.localeCompare(b.createdAt));
-
-  const longCards = settings.memoryLongEnabled ? ascActive.filter((m) => m.kind === "long") : [];
-  const shorts = ascActive.filter((m) => m.kind === "short");
-  const autoShorts = shorts.filter((m) => m.source !== "manual");
-  const manualShorts = shorts.filter((m) => m.source === "manual");
-  const recentAuto = autoShorts.slice(-recentLimit);
-  const recentIds = new Set(recentAuto.map((m) => m.id));
-  const pinnedAuto = autoShorts.filter((m) => m.pinned && !recentIds.has(m.id));
-
-  const ordered = [...longCards, ...manualShorts, ...pinnedAuto, ...recentAuto];
-  let used = 0;
-  let longCount = 0;
-  let shortCount = 0;
-  let longTokens = 0;
-  let shortTokens = 0;
-  for (const m of ordered) {
-    const tag = m.kind === "long" ? "[장기 줄거리]" : "[단기 요약]";
-    const tok = estimateTokens(`${tag} ${m.title}: ${m.summary}`) + 2;
-    if (used + tok > maxTok && ids.size > 0) continue;
-    used += tok;
-    ids.add(m.id);
-    if (m.kind === "long") {
-      longCount++;
-      longTokens += tok;
-    } else {
-      shortCount++;
-      shortTokens += tok;
-    }
-  }
-  return { ids, tokens: used, longCount, shortCount, longTokens, shortTokens };
+  const { cards: _cards, ...plan } = pickMemoriesForPrompt(memories, settings, memoryEnabled);
+  return plan;
 }
 
 /** 보통 · 추천 · 높음: one tap sets every memory number at once. */
