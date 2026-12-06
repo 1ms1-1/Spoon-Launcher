@@ -677,12 +677,13 @@ async function runGeneration(job: GenerationJob, req: GenerationRequest): Promis
       modelConfigId: req.modelConfigId,
     });
     const model = resolveModelConfig(req.modelConfigId ?? null);
+    const reasoningLevel = getAppSettings().reasoningLevel;
     modelLabel = model.displayName;
     const roleCounts = assembled.messages.reduce<Record<string, number>>((acc, m) => {
       acc[m.role] = (acc[m.role] ?? 0) + 1;
       return acc;
     }, {});
-    requestSummary = `보낸 설정: 모델 ${model.modelId} (${model.provider}) · temperature ${assembled.temperature} · top_p ${assembled.topP} · 최대 ${assembled.maxTokens}토큰 · 약 ${assembled.estimatedTokens}토큰 · 메시지 ${assembled.messages.length}개 (${Object.entries(roleCounts)
+    requestSummary = `보낸 설정: 모델 ${model.modelId} (${model.provider}) · temperature ${assembled.temperature} · top_p ${assembled.topP} · 최대 ${assembled.maxTokens}토큰 · 추론 ${reasoningLevel} · 약 ${assembled.estimatedTokens}토큰 · 메시지 ${assembled.messages.length}개 (${Object.entries(roleCounts)
       .map(([r, n]) => `${r} ${n}`)
       .join(", ")})`;
 
@@ -694,6 +695,7 @@ async function runGeneration(job: GenerationJob, req: GenerationRequest): Promis
       temperature: assembled.temperature,
       topP: assembled.topP,
       maxTokens: assembled.maxTokens,
+      reasoningLevel,
       signal: job.controller.signal,
       callbacks: {
         onDelta: (delta) => emitJobEvent(job, { type: "delta", text: delta }),

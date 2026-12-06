@@ -17,24 +17,33 @@ import {
   roomLooks,
 } from "./services/image-gen.js";
 import { listRegexRules } from "./services/regex.js";
-import { anthropicMaxTokensFromError, httpErrorHint } from "./services/providers.js";
+import {
+  anthropicMaxTokensFromError,
+  httpErrorHint,
+  resetReasoningRefusalsForTests,
+  resolveModelConfig,
+  streamCompletion,
+} from "./services/providers.js";
 import { getAppSettings, patchAppSettings } from "./core/settings.js";
 import {
+  canSetReasoning,
   cleanHubTopics,
   hubTagLabel,
   hubTopicForLabel,
   pickMemoriesForPrompt,
   rawHistoryStart,
+  reasoningStyle,
   regexRulesFor,
   renderTemplate,
   stripHtmlComments,
+  type ReasoningLevel,
 } from "@spoon/shared";
 import { subscribeEvents, type SpoonServerEvent } from "./core/events.js";
 import { getIllustrationStatus, insertIllustrationMessage, maybeStartAutoIllustration } from "./services/auto-illustration.js";
 import { getRunningJob } from "./services/generation-jobs.js";
 import { resolveModelPrice, setPriceCatalogForTests } from "./services/pricing-catalog.js";
-import { maybeFoldStorySoFar, summaryTranscript } from "./services/memory.js";
-import { assembleChatPrompt } from "./services/prompt.js";
+import { forceSummarizeNow, maybeFoldStorySoFar, readSummaryReply, SUMMARY_TONE_RULE, summaryTranscript } from "./services/memory.js";
+import { assembleChatPrompt, MEMORY_USE_RULE } from "./services/prompt.js";
 import { mergeSceneBoardPatch } from "./services/scene-board.js";
 import {
   buildCharacterCardV2,
@@ -324,6 +333,9 @@ describe("Spoon Launcher Server Integration", () => {
     assert.equal(nonSystemHistory.length, 2);
     assert.ok(assembled.activeMemoryIds.includes(activeLongs[0].id));
     assert.ok(!assembled.activeMemoryIds.includes(archivedShorts[0].id));
+    // Under the cards: don't make up what the memory lacks; say so or ask back.
+    const sent = assembled.messages.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n");
+    assert.ok(sent.includes(`</memory>\n${MEMORY_USE_RULE}`), "memory cards should carry the rule on using them");
   });
 
   it("injects only active Scene Board sections (D-3 events, in-scene cast, open promises) and supports summary auto-sync patch", async () => {
@@ -2017,6 +2029,313 @@ describe("Spoon Launcher Server Integration", () => {
       assert.equal(await maybeFoldStorySoFar(chatId, "토오루"), null);
     } finally {
       patchAppSettings({ memoryMaxTokens: before.memoryMaxTokens, memoryLongEnabled: before.memoryLongEnabled });
+    }
+  });
+
+  it("memory: a fold the content filter refuses keeps the scene summary, and the refusal is named as such", async () => {
+    const { createServer } = await import("node:http");
+    const systems: string[] = [];
+    const caps: Array<number | undefined> = [];
+    let alwaysCut = false;
+    const refusal = JSON.stringify({
+      error: { message: "The response was filtered due to the prompt triggering the content management policy.", code: "content_filter" },
+    });
+    const fake = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        const body = JSON.parse(raw) as { messages: Array<{ content: string }>; max_tokens?: number };
+        const system = body.messages[0].content;
+        systems.push(system);
+        caps.push(body.max_tokens);
+        if (system.includes("여러 단기 장면 요약")) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(refusal);
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const card = JSON.stringify({ title: "둘의 밤", summary: "둘이 밤을 함께 보냈고 사이가 가까워졌다.", keywords: ["밤"] });
+        // The first answer runs into the length cap halfway (as thinking models do); the second has room.
+        const cut = systems.length === 1 || alwaysCut;
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: cut ? "```json\n" + card.slice(0, 40) : card } }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: cut ? "length" : "stop" }] })}\n\n`);
+        res.end("data: [DONE]\n\n");
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
+    const port = (fake.address() as { port: number }).port;
+    const json = { "content-type": "application/json" };
+    const before = getAppSettings();
+    try {
+      const conn = await app.request("/api/connections", {
+        method: "POST",
+        headers: json,
+        body: JSON.stringify({ name: "검열 중계", provider: "custom", baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: "" }),
+      });
+      const connId = ((await conn.json()) as { data: { id: string } }).data.id;
+      const model = await app.request("/api/models", {
+        method: "POST",
+        headers: json,
+        body: JSON.stringify({ connectionId: connId, modelId: "strict-model", displayName: "strict-model", provider: "custom" }),
+      });
+      const memoryModelConfigId = ((await model.json()) as { data: { id: string } }).data.id;
+      patchAppSettings({ memoryModelConfigId, memoryFoldShortCount: 2, memoryLongEnabled: true });
+
+      const created = await app.request("/api/chats", { method: "POST", headers: json, body: JSON.stringify({ characterId: "char-toru", mode: "rp" }) });
+      const chatId = ((await created.json()) as { data: { id: string } }).data.id;
+      getDb()
+        .prepare(
+          `INSERT INTO memories (id, chat_id, kind, from_seq, to_seq, title, summary, keywords, pinned, archived, source, created_at)
+           VALUES ('filter-old', ?, 'short', 0, 0, '첫 만남', '둘이 처음 만났다.', '[]', 0, 0, 'auto', ?)`
+        )
+        .run(chatId, "2026-01-01T00:00:00.000Z");
+      for (const [role, content] of [
+        ["user", "오늘은 같이 있자."],
+        ["assistant", "토오루가 고개를 끄덕였다."],
+      ]) {
+        await app.request(`/api/chats/${chatId}/messages`, { method: "POST", headers: json, body: JSON.stringify({ role, content }) });
+      }
+
+      const card = await forceSummarizeNow(chatId);
+      assert.equal(card?.title, "둘의 밤", "the scene summary is kept even though the fold was refused");
+      assert.equal(card?.summary, "둘이 밤을 함께 보냈고 사이가 가까워졌다.", "a reply cut off by the length cap is asked again");
+      assert.equal(systems.length, 3, "cut-off summary, its retry, then the refused fold");
+      assert.deepEqual(caps.slice(0, 2), [4096, undefined], "room to spare first, then no cap of our own");
+      assert.ok(systems[0].includes(SUMMARY_TONE_RULE), "scene summaries tell the plain story of explicit scenes");
+      assert.ok(systems[2].includes(SUMMARY_TONE_RULE), "so do folds");
+      const ledger = getDb().prepare("SELECT purpose FROM ledger WHERE chat_id = ?").all(chatId) as Array<{ purpose: string }>;
+      assert.deepEqual(ledger.map((r) => r.purpose), ["memory", "memory"], "both summary calls are paid for, so both are in the ledger");
+      const active = getDb()
+        .prepare("SELECT kind FROM memories WHERE chat_id = ? AND archived = 0")
+        .all(chatId) as Array<{ kind: string }>;
+      assert.deepEqual(active.map((r) => r.kind), ["short", "short"], "both scene summaries wait for the next fold");
+      const logged = getServerLogs().find((l) => l.source === "memory" && l.message.includes("장기 줄거리 정리 실패"));
+      assert.ok(logged, "the refused fold is in the server log");
+      assert.match(logged.message, /내용 검열/);
+
+      // Cut off twice: nothing half-written is saved; the messages wait, sent as they are, for the next summary.
+      alwaysCut = true;
+      for (const content of ["내일도 같이 있자.", "토오루가 웃었다."]) {
+        await app.request(`/api/chats/${chatId}/messages`, { method: "POST", headers: json, body: JSON.stringify({ role: "user", content }) });
+      }
+      await assert.rejects(forceSummarizeNow(chatId), /끊겨서 이번 요약은 저장하지 않았어요/);
+      const shortsNow = getDb().prepare("SELECT COUNT(*) AS n FROM memories WHERE chat_id = ? AND kind = 'short'").get(chatId) as { n: number };
+      assert.equal(shortsNow.n, 2, "no card from a cut-off reply");
+
+      // Reading a reply: a cut-off one is not a card; a complete one is kept whole.
+      const cutReply = '```json\n{"title": "월요일 아침", "summary": "지각할 뻔한 아침, 쇼우가 \\"괜찮아\\"라며 안아';
+      assert.equal(readSummaryReply(cutReply, "쇼우"), null);
+      assert.equal(readSummaryReply('```json\n{"title":"밤","summary":"끝.","keywords":["a"]}\n```', "쇼우")?.summary, "끝.");
+      const strayQuote = readSummaryReply('{"title": "아침", "summary": "쇼우가 "괜찮아"라며 안았다.", "keywords": ["아침"]}', "쇼우");
+      assert.equal(strayQuote?.title, "아침");
+      assert.equal(strayQuote?.summary, '쇼우가 "괜찮아"라며 안았다.');
+      const long = "쇼우가 웃었다. ".repeat(200).trim();
+      assert.equal(readSummaryReply(long, "쇼우")?.summary, long, "a plain-text reply is kept whole, not clipped");
+      assert.equal(readSummaryReply(long, "쇼우", true), null, "unless the service says it was cut off");
+
+      assert.match(httpErrorHint(400, "strict-model", refusal), /내용 검열.*strict-model/);
+      assert.doesNotMatch(httpErrorHint(400, "strict-model", '{"error":{"message":"Unsupported parameter: top_p"}}'), /내용 검열/);
+    } finally {
+      patchAppSettings({
+        memoryModelConfigId: before.memoryModelConfigId,
+        memoryFoldShortCount: before.memoryFoldShortCount,
+        memoryLongEnabled: before.memoryLongEnabled,
+      });
+      fake.close();
+    }
+  });
+
+  it("reasoning level: each service gets it in its own shape, models without one are skipped, and a refusal turns it off", async () => {
+    // Which models take a level, judged from the model id.
+    const styles: Array<[string, string]> = [
+      ["claude-opus-4-8", "claude-adaptive"],
+      ["claude-fable-5", "claude-adaptive"],
+      ["claude-opus-4-6", "claude-adaptive-sampling"],
+      ["claude-opus-4-5-20251101", "claude-budget"],
+      ["claude-sonnet-4-20250514", "claude-budget"],
+      ["claude-3-7-sonnet-latest", "claude-budget"],
+      ["claude-3-5-sonnet-20241022", "none"],
+      ["anthropic/claude-sonnet-4.5", "claude-budget"],
+      ["gemini-2.5-flash", "gemini-budget"],
+      ["gemini-3.8-flash", "gemini-level"],
+      ["google/gemini-3-pro-preview", "gemini-level"],
+      ["gemini-2.0-flash", "none"],
+      ["gpt-5.4", "openai-effort"],
+      ["gpt-5-chat-latest", "none"],
+      ["o3-mini", "openai-effort"],
+      ["gpt-4o", "none"],
+      ["deepseek-chat", "none"],
+    ];
+    for (const [id, style] of styles) assert.equal(reasoningStyle(id), style, id);
+    assert.equal(canSetReasoning("anthropic", "gemini-3.8-flash"), false, "a service's own API only speaks for its own models");
+    assert.equal(canSetReasoning("openrouter", "anthropic/claude-sonnet-4.5"), true);
+    assert.equal(canSetReasoning("demo", "claude-opus-4-8"), false);
+    assert.equal(canSetReasoning("custom", "deepseek-chat"), false);
+    assert.equal(canSetReasoning("gemini", "gemini-2.5-pro"), true);
+
+    const { createServer } = await import("node:http");
+    const seen: Array<{ path: string; body: Record<string, any> }> = [];
+    let relayMode: "refuse-effort" | "refuse-all" = "refuse-effort";
+    const fake = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        if (req.method !== "POST") {
+          // Model listing when a connection is added.
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: [], models: [] }));
+          return;
+        }
+        const body = JSON.parse(raw) as Record<string, any>;
+        const path = req.url ?? "";
+        seen.push({ path, body });
+        const refused = relayMode === "refuse-all" || (body.reasoning_effort && relayMode === "refuse-effort");
+        if (path.endsWith("/chat/completions") && refused) {
+          res.writeHead(400, { "content-type": "application/json" });
+          const message =
+            relayMode === "refuse-all"
+              ? "Unsupported value: 'temperature' is not supported with reasoning models"
+              : "Unrecognized request argument supplied: reasoning_effort";
+          res.end(JSON.stringify({ error: { message } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        if (path.endsWith("/messages")) {
+          res.write(`data: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "응." } })}\n\n`);
+          res.end(`data: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } })}\n\n`);
+        } else if (path.includes(":streamGenerateContent")) {
+          res.end(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "네." }] } }] })}\n\n`);
+        } else {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "좋아." } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+          res.end("data: [DONE]\n\n");
+        }
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
+    const port = (fake.address() as { port: number }).port;
+    const json = { "content-type": "application/json" };
+    const before = getAppSettings();
+    const addModel = async (provider: string, baseUrl: string, modelId: string) => {
+      const conn = await app.request("/api/connections", {
+        method: "POST",
+        headers: json,
+        body: JSON.stringify({ name: `추론 ${provider}`, provider, baseUrl, apiKey: "test-key" }),
+      });
+      const connId = ((await conn.json()) as { data: { id: string } }).data.id;
+      const model = await app.request("/api/models", {
+        method: "POST",
+        headers: json,
+        body: JSON.stringify({ connectionId: connId, modelId, displayName: modelId, provider }),
+      });
+      return ((await model.json()) as { data: { id: string } }).data.id;
+    };
+    const ask = (modelConfigId: string, reasoningLevel: ReasoningLevel) =>
+      streamCompletion({
+        model: resolveModelConfig(modelConfigId),
+        messages: [
+          { role: "system", content: "짧게 답하세요." },
+          { role: "user", content: "안녕?" },
+        ],
+        temperature: 0.8,
+        topP: 0.9,
+        maxTokens: 1000,
+        reasoningLevel,
+      });
+    try {
+      resetReasoningRefusalsForTests();
+      const root = `http://127.0.0.1:${port}`;
+
+      // Claude: adaptive thinking + effort on 4.6 and later (and no temperature from 4.7), a token budget before that.
+      const opus48 = await addModel("anthropic", root, "claude-opus-4-8");
+      const opus46 = await addModel("anthropic", root, "claude-opus-4-6");
+      const sonnet45 = await addModel("anthropic", root, "claude-sonnet-4-5-20250929");
+      seen.length = 0;
+      assert.equal((await ask(opus48, "high")).content, "응.");
+      await ask(opus46, "low");
+      await ask(sonnet45, "high");
+      await ask(opus48, "auto");
+      const [a48, a46, a45, a48auto] = seen.map((s) => s.body);
+      assert.deepEqual(a48.thinking, { type: "adaptive", display: "summarized" });
+      assert.deepEqual(a48.output_config, { effort: "high" });
+      assert.equal(a48.temperature, undefined, "Claude 4.7 and later refuse temperature");
+      assert.equal(a48.max_tokens, 1000);
+      assert.deepEqual(a46.thinking, { type: "adaptive" });
+      assert.deepEqual(a46.output_config, { effort: "low" });
+      assert.equal(a46.temperature, 0.8, "Claude 4.6 still takes temperature");
+      assert.deepEqual(a45.thinking, { type: "enabled", budget_tokens: 16384 });
+      assert.equal(a45.max_tokens, 1000 + 16384, "the thinking budget doesn't eat the reply's room");
+      assert.equal(a45.temperature, undefined, "thinking with a budget needs the default temperature");
+      assert.equal(a48auto.thinking, undefined, "'기본' sends nothing");
+      assert.equal(a48auto.temperature, undefined, "and still no temperature for Claude 4.7 and later");
+
+      // Gemini: a thinking budget on 2.5, a thinking level from 3.
+      const g25 = await addModel("gemini", root, "gemini-2.5-flash");
+      const g38 = await addModel("gemini", root, "gemini-3.8-flash");
+      const g20 = await addModel("gemini", root, "gemini-2.0-flash");
+      seen.length = 0;
+      assert.equal((await ask(g25, "low")).content, "네.");
+      await ask(g38, "medium");
+      await ask(g20, "high");
+      const [b25, b38, b20] = seen.map((s) => s.body.generationConfig);
+      assert.deepEqual(b25.thinkingConfig, { thinkingBudget: 1024, includeThoughts: true });
+      assert.equal(b25.maxOutputTokens, 1000 + 1024);
+      assert.deepEqual(b38.thinkingConfig, { thinkingLevel: "medium", includeThoughts: true });
+      assert.equal(b38.maxOutputTokens, 1000);
+      assert.equal(b20.thinkingConfig, undefined, "a model with no reasoning control gets none");
+
+      // OpenRouter takes one reasoning object; a model with no control gets nothing.
+      const orGpt = await addModel("openrouter", `${root}/v1`, "openai/gpt-5.4");
+      const relayChat = await addModel("custom", `${root}/v1`, "deepseek-chat");
+      seen.length = 0;
+      await ask(orGpt, "medium");
+      await ask(relayChat, "high");
+      assert.deepEqual(seen[0].body.reasoning, { effort: "medium" });
+      assert.equal(seen[0].body.reasoning_effort, undefined);
+      assert.equal(seen[1].body.reasoning_effort, undefined);
+      assert.equal(seen[1].body.reasoning, undefined);
+
+      // A chat turn sends the level from the settings; a relay that refuses it gets the request again
+      // without it, and from then on that model is sent none.
+      const relayGpt = await addModel("custom", `${root}/v1`, "gpt-5.4");
+      patchAppSettings({ reasoningLevel: "high" });
+      const created = await app.request("/api/chats", { method: "POST", headers: json, body: JSON.stringify({ characterId: "char-toru", mode: "rp" }) });
+      const chatId = ((await created.json()) as { data: { id: string } }).data.id;
+      const turn = async (content: string) => {
+        await app.request(`/api/chats/${chatId}/messages`, { method: "POST", headers: json, body: JSON.stringify({ role: "user", content }) });
+        const gen = await app.request("/api/generation/stream", {
+          method: "POST",
+          headers: json,
+          body: JSON.stringify({ chatId, action: "chat", modelConfigId: relayGpt }),
+        });
+        return gen.text();
+      };
+      seen.length = 0;
+      const first = await turn("안녕?");
+      assert.doesNotMatch(first, /event: error/);
+      assert.deepEqual(
+        seen.map((s) => s.body.reasoning_effort),
+        ["high", undefined],
+        "refused with the level, then sent again without it"
+      );
+      const warned = getServerLogs().find((l) => l.source === "generation" && l.message.includes("추론 수준 설정을 받지 않아서"));
+      assert.ok(warned, "the refusal is in the server log");
+      assert.match(warned.message, /gpt-5\.4/);
+      seen.length = 0;
+      await turn("또 안녕?");
+      assert.deepEqual(seen.map((s) => s.body.reasoning_effort), [undefined], "remembered: one request, no level");
+
+      // A refusal that the request without the level doesn't fix is not about the level: it stays on.
+      resetReasoningRefusalsForTests();
+      relayMode = "refuse-all";
+      seen.length = 0;
+      await assert.rejects(ask(relayGpt, "low"), /temperature/);
+      await assert.rejects(ask(relayGpt, "low"), /temperature/);
+      assert.deepEqual(seen.map((s) => s.body.reasoning_effort), ["low", undefined, "low", undefined]);
+    } finally {
+      patchAppSettings({ reasoningLevel: before.reasoningLevel });
+      resetReasoningRefusalsForTests();
+      fake.close();
     }
   });
 });

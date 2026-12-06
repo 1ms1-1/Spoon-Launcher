@@ -172,6 +172,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   homeBannerCaption: "",
   unlockRegex: false,
   showReasoning: false,
+  reasoningLevel: "auto",
   showPrices: true,
   autoIllustration: false,
 };

@@ -1,15 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  canSetReasoning,
   estimateCostUsd,
   estimateTokens,
   getProviderPreset,
+  reasoningStyle,
   type ChatMode,
   type ProviderKind,
+  type ReasoningLevel,
 } from "@spoon/shared";
 import { config } from "../core/config.js";
 import { decryptSecret } from "../core/crypto.js";
 import { getDb } from "../core/db.js";
+import { pushServerLog } from "../core/logger.js";
 import { resolveModelPrice } from "./pricing-catalog.js";
 
 interface LocalInlineImage {
@@ -172,6 +176,44 @@ export function anthropicMaxTokensFromError(errText: string): number | null {
   return Number.isFinite(n) && n >= 256 && n < ANTHROPIC_UNCAPPED_MAX_TOKENS ? n : null;
 }
 
+/** A reasoning level that is actually sent (the model decides when it is "auto"). */
+type SentReasoning = Exclude<ReasoningLevel, "auto">;
+
+/** Thinking token budgets for Claude 3.7 – 4.5 and Gemini 2.5, which take a budget, not a level. */
+const CLAUDE_THINKING_BUDGET: Record<SentReasoning, number> = { low: 2048, medium: 8192, high: 16384 };
+const GEMINI_THINKING_BUDGET: Record<SentReasoning, number> = { low: 1024, medium: 8192, high: 24576 };
+
+/** An error that names the reasoning fields: the service (often a relay) doesn't take them for this model. */
+const REASONING_REFUSED_RE = /reasoning|thinking|effort|output_config|budget/i;
+
+/** Models whose service refused the reasoning fields once; later requests leave them out. */
+const reasoningRefused = new Set<string>();
+const refusalKey = (m: ResolvedModel) => `${m.connectionId}|${m.modelId}`;
+
+export function resetReasoningRefusalsForTests(): void {
+  reasoningRefused.clear();
+}
+
+function reasoningToSend(model: ResolvedModel, level: ReasoningLevel | undefined): SentReasoning | null {
+  if (!level || level === "auto") return null;
+  if (!canSetReasoning(model.provider, model.modelId) || reasoningRefused.has(refusalKey(model))) return null;
+  return level;
+}
+
+/**
+ * Called once the request sent again without the reasoning fields went through, so a refusal for
+ * some other reason (say, temperature on a reasoning model) never switches reasoning off.
+ */
+function noteReasoningRefused(model: ResolvedModel, errText: string): void {
+  reasoningRefused.add(refusalKey(model));
+  pushServerLog(
+    "warn",
+    "generation",
+    `'${model.modelId}' 모델(또는 중계 서비스)이 추론 수준 설정을 받지 않아서, 빼고 다시 보냈어요. 다음부터는 이 모델에 추론 수준을 보내지 않아요.`,
+    errText.slice(0, 600)
+  );
+}
+
 export async function streamCompletion(params: {
   model: ResolvedModel;
   messages: LlmMessage[];
@@ -179,11 +221,14 @@ export async function streamCompletion(params: {
   topP?: number;
   /** Output-token cap. `null` = no cap of our own: the model's own maximum. */
   maxTokens?: number | null;
+  /** How hard a reasoning model thinks first. Left out for models that take no level. */
+  reasoningLevel?: ReasoningLevel;
   signal?: AbortSignal;
   callbacks?: StreamCallbacks;
   demoMeta?: { charName: string; userName: string; mode: ChatMode; isProactive?: boolean; purpose?: string };
 }): Promise<LlmResult> {
   const { model, messages, temperature = 0.85, topP = 0.95, maxTokens = 2048, signal, demoMeta } = params;
+  const sentReasoning = reasoningToSend(model, params.reasoningLevel);
 
   const estimatedIn = messages.reduce((sum, m) => sum + estimateTokens(m.content) + 4, 0);
 
@@ -208,11 +253,11 @@ export async function streamCompletion(params: {
   if (model.provider === "demo") {
     result = await runDemoStream({ messages, estimatedIn, callbacks, signal, demoMeta });
   } else if (model.provider === "anthropic") {
-    result = await runAnthropicStream({ model, messages, temperature, topP, maxTokens, estimatedIn, signal, callbacks });
+    result = await runAnthropicStream({ model, messages, temperature, topP, maxTokens, reasoning: sentReasoning, estimatedIn, signal, callbacks });
   } else if (model.provider === "gemini") {
-    result = await runGeminiStream({ model, messages, temperature, topP, maxTokens, estimatedIn, signal, callbacks });
+    result = await runGeminiStream({ model, messages, temperature, topP, maxTokens, reasoning: sentReasoning, estimatedIn, signal, callbacks });
   } else {
-    result = await runOpenAiCompatStream({ model, messages, temperature, topP, maxTokens, estimatedIn, signal, callbacks });
+    result = await runOpenAiCompatStream({ model, messages, temperature, topP, maxTokens, reasoning: sentReasoning, estimatedIn, signal, callbacks });
   }
   return { ...result, reasoning: reasoning.trim() ? reasoning : undefined };
 }
@@ -285,8 +330,15 @@ async function runDemoStream(opts: {
   };
 }
 
+/** Wording AI services use when their content filter stopped a request (adult or violent text). */
+const CONTENT_FILTER_RE =
+  /content[ _-]?(management|filter|policy|moderation)|moderation|responsible ?ai|prohibited[ _]content|(safety|content).{0,40}(block|refus|filter)|(block|refus|filter).{0,40}(safety|content)/i;
+
 /** A plain-language first line for common HTTP failures from an AI service. */
-export function httpErrorHint(status: number, modelId: string): string {
+export function httpErrorHint(status: number, modelId: string, body = ""): string {
+  if (status >= 400 && CONTENT_FILTER_RE.test(body)) {
+    return `AI 서비스의 내용 검열에 걸려 이번 요청이 거절됐어요(${status}). '${modelId}' 모델(또는 중계 서비스)이 성인·폭력 장면이 담긴 글을 막고 있어요. 기억 요약 중이었다면 요약 모델을, 대화 중이었다면 대화 모델을 다른 모델로 바꿔 보세요.`;
+  }
   if (status === 429) {
     return "API 제공 서버가 일시적으로 혼잡하거나(429) 중계 계정 한도가 소진되었어요. 잠시 후 다시 시도하거나 다른 모델을 선택해 주세요.";
   }
@@ -296,6 +348,9 @@ export function httpErrorHint(status: number, modelId: string): string {
   if (status === 402) return "API 크레딧(잔액)이 부족해요(402). 충전 후 다시 시도해 주세요.";
   if (status === 400) {
     return `AI 서비스가 이번 요청을 거절했어요(400). '${modelId}' 모델이 지원하지 않는 설정이 섞였거나, 이 모델을 지금 쓸 수 없을 수 있어요. 같은 메시지를 잘 되던 다른 모델로 보내 보면 원인을 가릴 수 있어요.`;
+  }
+  if (status === 502 || status === 503 || status === 529) {
+    return `AI 서비스(또는 중계 서비스)가 지금 요청을 받지 못하고 있어요(${status}). 서버가 붐비거나 중계 계정이 잠시 바닥났을 수 있어요. 잠시 후 다시 시도하거나 다른 모델을 골라 주세요.`;
   }
   if (status === 404) {
     return `'${modelId}' 모델을 이 API 서비스에서 찾지 못했어요(404). 모델 목록에 보여도 지금은 쓸 수 없는 모델일 수 있어요. 아래 모델 버튼에서 다른 모델로 바꿔 보거나, 설정에서 API 주소를 확인해 주세요.`;
@@ -310,6 +365,7 @@ async function runAnthropicStream(opts: {
   topP: number;
   /** `null` = the model's own maximum. */
   maxTokens: number | null;
+  reasoning: SentReasoning | null;
   estimatedIn: number;
   signal?: AbortSignal;
   callbacks?: StreamCallbacks;
@@ -352,8 +408,22 @@ async function runAnthropicStream(opts: {
     chatMsgs.unshift({ role: "user", content: "대화를 시작해 주세요." });
   }
 
-  const send = (maxTokens: number) =>
-    fetch(url, {
+  // Claude 4.7 and later refuse temperature/top_p, and thinking with a budget needs the default temperature.
+  const style = reasoningStyle(opts.model.modelId);
+  const thinkingFields = (level: SentReasoning | null): Record<string, unknown> => {
+    if (!level) return {};
+    if (style === "claude-adaptive") {
+      // These models hide their thinking unless asked; "summarized" lets 추론 보기 show it.
+      return { thinking: { type: "adaptive", display: "summarized" }, output_config: { effort: level } };
+    }
+    if (style === "claude-adaptive-sampling") return { thinking: { type: "adaptive" }, output_config: { effort: level } };
+    if (style === "claude-budget") return { thinking: { type: "enabled", budget_tokens: CLAUDE_THINKING_BUDGET[level] } };
+    return {};
+  };
+  const send = (maxTokens: number, level: SentReasoning | null) => {
+    const budget = level && style === "claude-budget" ? CLAUDE_THINKING_BUDGET[level] : 0;
+    const sampling = style !== "claude-adaptive" && budget === 0;
+    return fetch(url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -362,27 +432,40 @@ async function runAnthropicStream(opts: {
       },
       body: JSON.stringify({
         model: opts.model.modelId,
-        max_tokens: maxTokens,
-        temperature: Math.min(1, Math.max(0, opts.temperature)),
+        // The thinking budget comes out of max_tokens, so the reply keeps the room it was given.
+        max_tokens: budget && opts.maxTokens !== null ? maxTokens + budget : maxTokens,
+        ...(sampling ? { temperature: Math.min(1, Math.max(0, opts.temperature)) } : {}),
+        ...thinkingFields(level),
         system: systemParts.join("\n\n") || undefined,
         messages: chatMsgs,
         stream: true,
       }),
       signal: opts.signal,
     });
+  };
 
   // Anthropic needs a number. With no cap of our own, ask for a lot and, if the model says
-  // that's over its limit, ask again with the limit it names.
-  let res = await send(opts.maxTokens ?? ANTHROPIC_UNCAPPED_MAX_TOKENS);
-  if (opts.maxTokens === null && res.status === 400) {
+  // that's over its limit, ask again with the limit it names. If the reasoning fields are what
+  // it refused, ask again without them.
+  let level = opts.reasoning;
+  let res = await send(opts.maxTokens ?? ANTHROPIC_UNCAPPED_MAX_TOKENS, level);
+  if (res.status === 400) {
     const errText = await res.text().catch(() => "");
-    const allowed = anthropicMaxTokensFromError(errText);
-    res = allowed ? await send(allowed) : new Response(errText, { status: 400 });
+    const allowed = opts.maxTokens === null ? anthropicMaxTokensFromError(errText) : null;
+    if (allowed) {
+      res = await send(allowed, level);
+    } else if (level && REASONING_REFUSED_RE.test(errText)) {
+      level = null;
+      res = await send(opts.maxTokens ?? ANTHROPIC_UNCAPPED_MAX_TOKENS, null);
+      if (res.ok) noteReasoningRefused(opts.model, errText);
+    } else {
+      res = new Response(errText, { status: 400 });
+    }
   }
 
   if (!res.ok || !res.body) {
     const errText = await res.text().catch(() => "");
-    const hint = httpErrorHint(res.status, opts.model.modelId);
+    const hint = httpErrorHint(res.status, opts.model.modelId, errText);
     throw new Error(`${hint ? `${hint} ` : ""}Anthropic API 오류 (${res.status}): ${errText.slice(0, 300)}`);
   }
 
@@ -431,6 +514,7 @@ async function runGeminiStream(opts: {
   topP: number;
   /** `null` = the model's own maximum. */
   maxTokens: number | null;
+  reasoning: SentReasoning | null;
   estimatedIn: number;
   signal?: AbortSignal;
   callbacks?: StreamCallbacks;
@@ -467,24 +551,46 @@ async function runGeminiStream(opts: {
     contents.push({ role: "user", parts: [{ text: "대화를 시작해 주세요." }] });
   }
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-goog-api-key": opts.model.apiKey },
-    body: JSON.stringify({
-      systemInstruction: systemParts.length ? { parts: [{ text: systemParts.join("\n\n") }] } : undefined,
-      contents,
-      generationConfig: {
-        temperature: opts.temperature,
-        topP: opts.topP,
-        ...(opts.maxTokens !== null ? { maxOutputTokens: opts.maxTokens } : {}),
-      },
-    }),
-    signal: opts.signal,
-  });
+  const style = reasoningStyle(modelId);
+  const send = (level: SentReasoning | null) => {
+    const budget = level && style === "gemini-budget" ? GEMINI_THINKING_BUDGET[level] : 0;
+    const thinkingConfig = !level
+      ? undefined
+      : budget
+        ? { thinkingBudget: budget, includeThoughts: true }
+        : { thinkingLevel: level, includeThoughts: true };
+    return fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": opts.model.apiKey },
+      body: JSON.stringify({
+        systemInstruction: systemParts.length ? { parts: [{ text: systemParts.join("\n\n") }] } : undefined,
+        contents,
+        generationConfig: {
+          temperature: opts.temperature,
+          topP: opts.topP,
+          // Thinking counts against the output cap, so the reply keeps the room it was given.
+          ...(opts.maxTokens !== null ? { maxOutputTokens: opts.maxTokens + budget } : {}),
+          ...(thinkingConfig ? { thinkingConfig } : {}),
+        },
+      }),
+      signal: opts.signal,
+    });
+  };
+
+  let res = await send(opts.reasoning);
+  if (opts.reasoning && (res.status === 400 || res.status === 422)) {
+    const errText = await res.text().catch(() => "");
+    if (REASONING_REFUSED_RE.test(errText)) {
+      res = await send(null);
+      if (res.ok) noteReasoningRefused(opts.model, errText);
+    } else {
+      res = new Response(errText, { status: res.status });
+    }
+  }
 
   if (!res.ok || !res.body) {
     const errText = await res.text().catch(() => "");
-    const hint = httpErrorHint(res.status, modelId);
+    const hint = httpErrorHint(res.status, modelId, errText);
     throw new Error(`${hint ? `${hint} ` : ""}Gemini API 오류 (${res.status}): ${errText.slice(0, 300)}`);
   }
 
@@ -534,6 +640,7 @@ async function runOpenAiCompatStream(opts: {
   topP: number;
   /** `null` = the model's own maximum. */
   maxTokens: number | null;
+  reasoning: SentReasoning | null;
   estimatedIn: number;
   signal?: AbortSignal;
   callbacks?: StreamCallbacks;
@@ -565,24 +672,38 @@ async function runOpenAiCompatStream(opts: {
     };
   });
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model: opts.model.modelId,
-      messages: wireMessages,
-      temperature: opts.temperature,
-      top_p: opts.topP,
-      ...(opts.maxTokens !== null ? { max_tokens: opts.maxTokens } : {}),
-      stream: true,
-      stream_options: { include_usage: true },
-    }),
-    signal: opts.signal,
-  });
+  // OpenRouter takes one "reasoning" object for every model; OpenAI and most relays take reasoning_effort.
+  const send = (level: SentReasoning | null) =>
+    fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: opts.model.modelId,
+        messages: wireMessages,
+        temperature: opts.temperature,
+        top_p: opts.topP,
+        ...(opts.maxTokens !== null ? { max_tokens: opts.maxTokens } : {}),
+        ...(level ? (opts.model.provider === "openrouter" ? { reasoning: { effort: level } } : { reasoning_effort: level }) : {}),
+        stream: true,
+        stream_options: { include_usage: true },
+      }),
+      signal: opts.signal,
+    });
+
+  let res = await send(opts.reasoning);
+  if (opts.reasoning && (res.status === 400 || res.status === 422)) {
+    const errText = await res.text().catch(() => "");
+    if (REASONING_REFUSED_RE.test(errText)) {
+      res = await send(null);
+      if (res.ok) noteReasoningRefused(opts.model, errText);
+    } else {
+      res = new Response(errText, { status: res.status });
+    }
+  }
 
   if (!res.ok || !res.body) {
     const errText = await res.text().catch(() => "");
-    const hint = httpErrorHint(res.status, opts.model.modelId);
+    const hint = httpErrorHint(res.status, opts.model.modelId, errText);
     throw new Error(`${hint ? `${hint} ` : ""}API 오류 (${res.status}): ${errText.slice(0, 260)}`);
   }
 

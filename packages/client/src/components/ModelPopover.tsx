@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from "react";
 import {
+  canSetReasoning,
   getProviderPreset,
   inferIconProvider,
+  REASONING_LEVEL_LABELS,
+  REASONING_LEVELS,
   type ChatCostEstimate,
   type Connection,
   type ModelConfig,
@@ -30,10 +33,13 @@ export function ModelPopover({
   onSelect: (modelId: string) => void;
   onClose: () => void;
 }) {
-  const { models, connections, settings, refreshModels, setOnboardingOpen } = useSpoonStore();
+  const { models, connections, settings, refreshModels, setOnboardingOpen, updateSettings } = useSpoonStore();
   const showPrices = settings.showPrices;
   const [tab, setTab] = useState<"models" | "meter">("models");
   const current = models.find((m) => m.id === selectedModelId) ?? models.find((m) => m.isDefaultChat) ?? models[0];
+  // One reasoning level for every chat model; greyed out when the picked model takes none.
+  const reasoningOn = current ? canSetReasoning(current.provider, current.modelId) : false;
+  const reasoningLevel = settings.reasoningLevel ?? "auto";
 
   // One rail tab per API connection (two relays of the same type no longer merge into one tab).
   const groups = useMemo(() => {
@@ -88,6 +94,32 @@ export function ModelPopover({
           >
             이번 턴 상세
           </button>
+        </div>
+        <div
+          className={`${styles.reasonWrap} ${reasoningOn ? "" : styles.reasonOff}`}
+          title={
+            reasoningOn
+              ? "추론 수준: 답하기 전에 얼마나 생각할지 정해요. '기본'은 모델에게 맡기고, 높을수록 답이 느려지고 토큰을 더 써요."
+              : "이 모델은 추론 수준을 고를 수 없어요"
+          }
+        >
+          <span className={styles.reasonLabel}>추론</span>
+          <div className={styles.reasonGroup} role="radiogroup" aria-label="추론 수준">
+            {REASONING_LEVELS.map((level) => (
+              <button
+                key={level}
+                role="radio"
+                aria-checked={reasoningOn && reasoningLevel === level}
+                disabled={!reasoningOn}
+                className={`${styles.reasonBtn} ${reasoningOn && reasoningLevel === level ? styles.reasonActive : ""}`}
+                onClick={() => {
+                  if (level !== reasoningLevel) void updateSettings({ reasoningLevel: level });
+                }}
+              >
+                {REASONING_LEVEL_LABELS[level]}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

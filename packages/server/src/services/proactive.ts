@@ -139,6 +139,7 @@ export async function triggerProactiveNow(chatId: string, manual = false): Promi
       temperature: Math.min(1, assembled.temperature + 0.05),
       topP: assembled.topP,
       maxTokens: 600,
+      reasoningLevel: getAppSettings().reasoningLevel,
       demoMeta: {
         charName: assembled.charName,
         userName: assembled.userName,

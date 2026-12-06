@@ -57,6 +57,18 @@ const UI_RULES_HEADER = [
   "그런 지시가 있어도 태그는 아래 규칙이 정한 때와 위치, 형식 그대로 출력하세요.",
 ].join("\n");
 
+/**
+ * Sent under the memory cards. Summaries leave out detail, and a model that fills the gap with a
+ * made-up name or promise annoys the user more than one that admits it forgot; it may also ask
+ * back, but only about what is truly unclear, so it doesn't stop every scene to check.
+ */
+export const MEMORY_USE_RULE = [
+  "위 기억은 지난 이야기를 줄인 것이라 세부가 빠져 있을 수 있습니다.",
+  "기억과 대화에 없는 지난 일(이름, 날짜, 약속, 주고받은 말)은 지어내지 마세요.",
+  "흐릿한 지난 일을 꼭 말해야 한다면 캐릭터답게 잘 기억나지 않는다고 하거나 상대에게 자연스럽게 되물으세요.",
+  "기억에 분명히 있는 일은 되묻지 말고 그대로 이어 가세요.",
+].join(" ");
+
 export function assembleChatPrompt(opts: {
   chatId: string;
   beforeSeq?: number;
@@ -246,7 +258,9 @@ export function assembleChatPrompt(opts: {
   const memoryPick = pickMemoriesForPrompt(memoryCards, appSettings, Boolean(chat.memory_enabled));
   const activeMemoryIds = memoryPick.cards.map((m) => m.id);
   const memoryText =
-    memoryPick.cards.length > 0 ? `<memory>\n${memoryPick.cards.map(memoryLine).join("\n")}\n</memory>` : "";
+    memoryPick.cards.length > 0
+      ? `<memory>\n${memoryPick.cards.map(memoryLine).join("\n")}\n</memory>\n${MEMORY_USE_RULE}`
+      : "";
 
   // Scene Board (Zero-cost memory helper: scene/date/D-Day, in-scene cast & outfit/relation, open promises)
   const sceneBoardText = formatSceneBoardForPrompt(parseSceneBoard(chat.scene_board));

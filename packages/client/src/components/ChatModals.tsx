@@ -4,6 +4,7 @@ import {
   estimateTokens,
   inferIconProvider,
   lastSummarizedSeq,
+  memoryCardTarget,
   type ChatCostEstimate,
   type MemoryCard,
   type PresetChoiceBlock,
@@ -729,6 +730,8 @@ function MemorySheet({ onClose, initialTab = "short" }: { onClose: () => void; i
   const renderCard = (m: MemoryCard, idx: number, total: number) => {
     const num = total - idx;
     const tok = estimateTokens(`${m.title} ${m.summary}`);
+    const target = memoryCardTarget(m.kind, settings.memorySummaryLength);
+    const overTarget = tok > target;
     const isSent = sentIdSet.has(m.id);
     const isExpanded = Boolean(expandedIds[m.id]);
     const isLongText = m.summary.length > 220;
@@ -769,8 +772,19 @@ function MemorySheet({ onClose, initialTab = "short" }: { onClose: () => void; i
                 메시지 {m.fromSeq === m.toSeq ? m.toSeq : `${m.fromSeq}-${m.toSeq}`}
               </span>
             )}
-            <span className="badge" style={{ fontFamily: "monospace" }}>
-              ~{tok.toLocaleString()} tok
+            <span
+              className="badge"
+              style={{
+                fontFamily: "monospace",
+                ...(overTarget ? { color: "#ef4444", background: "rgba(239,68,68,0.12)", fontWeight: 700 } : {}),
+              }}
+              title={
+                overTarget
+                  ? `권장 길이(약 ${target.toLocaleString()} 토큰)보다 길어요. 그래도 그대로 저장되고 AI에게도 그대로 보내요. 줄이고 싶으면 편집하거나 다시 만들어 주세요.`
+                  : `권장 길이 약 ${target.toLocaleString()} 토큰`
+              }
+            >
+              ~{tok.toLocaleString()}/{target.toLocaleString()} tok
             </span>
           </div>
 

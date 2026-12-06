@@ -62,7 +62,70 @@ export function recordLedger(entry: {
     );
 }
 
-function buildShortSystemPrompt(includeBoardSync = false): { system: string; maxTokens: number } {
+/**
+ * Room for one summary reply. A summary is a few hundred tokens, but thinking models spend part of
+ * the cap before they answer, so the cap is set well above what a summary needs.
+ */
+const SUMMARY_REPLY_ROOM = 4096;
+
+type SummaryReply = { title: string; summary: string; keywords: string[]; boardPatch?: BoardPatchPayload };
+
+/**
+ * One call to the summary model, written to the ledger. A reply that still runs out of room is asked
+ * again with no cap of our own (the model's maximum). A summary is never saved half-written: if the
+ * second reply is cut off too, this throws, and the messages stay unsummarized (sent as they are)
+ * until the next summary takes them in.
+ */
+async function askSummarizer(opts: {
+  chatId: string;
+  purpose: string;
+  charName: string;
+  system: string;
+  user: string;
+  temperature: number;
+}): Promise<SummaryReply> {
+  const model = resolveModelConfig(getAppSettings().memoryModelConfigId || null, true);
+  let empty = false;
+  for (const cap of [SUMMARY_REPLY_ROOM, null]) {
+    const res = await streamCompletion({
+      model,
+      messages: [
+        { role: "system", content: opts.system },
+        { role: "user", content: opts.user },
+      ],
+      temperature: opts.temperature,
+      maxTokens: cap,
+      demoMeta: { charName: opts.charName, userName: "유저", mode: "rp", purpose: "memory" },
+    });
+    recordLedger({
+      chatId: opts.chatId,
+      purpose: opts.purpose,
+      modelName: res.modelName,
+      inputTokens: res.inputTokens,
+      outputTokens: res.outputTokens,
+      reasoningTokens: res.reasoningTokens,
+      costUsd: res.costUsd,
+    });
+    const reply = readSummaryReply(res.content, opts.charName, Boolean(res.truncated));
+    if (reply) return reply;
+    empty = !res.content.trim();
+  }
+  throw new Error(
+    empty
+      ? `요약 모델(${model.displayName})이 빈 답을 보내서 이번 요약은 저장하지 않았어요. 검열에 걸렸을 수 있어요. 이 구간은 원문 그대로 보내고, 다음 요약 때 다시 정리해요.`
+      : `요약 모델(${model.displayName})의 답이 중간에 끊겨서 이번 요약은 저장하지 않았어요. 이 구간은 원문 그대로 보내고, 다음 요약 때 다시 정리해요.`
+  );
+}
+
+/**
+ * Said to every summary prompt. Some summary models stop at the first adult or violent scene in a
+ * roleplay log; this tells them the scene is fine to summarize and that its details aren't needed,
+ * only what happened and what it changed between the characters.
+ */
+export const SUMMARY_TONE_RULE =
+  "이 대화는 사용자가 쓴 창작 롤플레이입니다. 성인 장면이나 잔혹한 장면이 있어도 요약해도 괜찮습니다. 그런 장면의 행위나 묘사는 옮겨 적지 않아도 되고, 무슨 일이 있었는지와 그 일로 인물들의 관계·감정·태도가 어떻게 달라졌는지만 적으면 충분합니다(예: 'A와 B가 처음으로 관계를 가졌고, 서로에게 좋은 경험이 되어 사이가 한층 가까워졌다').";
+
+function buildShortSystemPrompt(includeBoardSync = false): string {
   const settings = getAppSettings();
   const lenRule =
     settings.memorySummaryLength === "very_short"
@@ -76,10 +139,7 @@ function buildShortSystemPrompt(includeBoardSync = false): { system: string; max
   const boardRule = includeBoardSync
     ? `\n또한 대화에서 확인된 최신 장면 상태가 있으면 같은 JSON 안에 선택 필드 "boardPatch"를 함께 넣어 주세요(확인되지 않은 항목은 생략): {"storyDate":"YYYY-MM-DD(명확할 때만)","timeLabel":"시각/시간대","location":"현재 장소","situation":"현재 상황 한 줄","castUpdates":[{"name":"인물명","inScene":true,"outfit":"차림새","condition":"상태/상처","relation":"관계 요약"}],"newPromises":[{"text":"새 약속/할 일","dueLabel":"기한"}],"resolvedPromises":["해결된 약속 키워드"]}`
     : "";
-  return {
-    system: `당신은 대화 기억 정리 도우미입니다. 아래 대화를 읽고 JSON 형식으로만 답하세요: {"title": "장면 제목(20자 이내)", "summary": "${lenRule}", "keywords": ["키워드1", "키워드2", "키워드3"]}${boardRule}${extraGuide}`,
-    maxTokens: settings.memorySummaryLength === "normal" ? (includeBoardSync ? 1100 : 800) : includeBoardSync ? 800 : 500,
-  };
+  return `당신은 대화 기억 정리 도우미입니다. 아래 대화를 읽고 JSON 형식으로만 답하세요: {"title": "장면 제목(20자 이내)", "summary": "${lenRule}", "keywords": ["키워드1", "키워드2", "키워드3"]}\n${SUMMARY_TONE_RULE}${boardRule}${extraGuide}`;
 }
 
 function buildLongSystemPrompt(): string {
@@ -87,7 +147,7 @@ function buildLongSystemPrompt(): string {
   const extraGuide = settings.memoryCustomInstruction?.trim()
     ? `\n추가 사용자 요약 지침: ${settings.memoryCustomInstruction.trim()}`
     : "";
-  return `여러 단기 장면 요약을 하나의 장기 줄거리 단락으로 압축해 주세요. 중요한 사건·관계 변화·약속·떡밥을 빠뜨리지 말고 간결하게 정리하세요. JSON으로만 답하세요: {"title": "장기 줄거리 제목(20자 이내)", "summary": "핵심 관계·사건 압축(4~7문장)", "keywords": ["핵심키워드"]}${extraGuide}`;
+  return `여러 단기 장면 요약을 하나의 장기 줄거리 단락으로 압축해 주세요. 중요한 사건·관계 변화·약속·떡밥을 빠뜨리지 말고 간결하게 정리하세요. JSON으로만 답하세요: {"title": "장기 줄거리 제목(20자 이내)", "summary": "핵심 관계·사건 압축(4~7문장)", "keywords": ["핵심키워드"]}\n${SUMMARY_TONE_RULE}${extraGuide}`;
 }
 
 function buildStorySoFarPrompt(): string {
@@ -95,7 +155,7 @@ function buildStorySoFarPrompt(): string {
   const extraGuide = settings.memoryCustomInstruction?.trim()
     ? `\n추가 사용자 요약 지침: ${settings.memoryCustomInstruction.trim()}`
     : "";
-  return `아래는 지금까지의 이야기를 시간 순서대로 정리한 장기 줄거리들입니다. 이것을 하나의 '앞 이야기' 단락으로 다시 압축해 주세요. 지금의 관계, 아직 지키지 않은 약속, 풀리지 않은 떡밥, 인물에게 일어난 큰 변화는 반드시 남기고, 지나간 세부 묘사는 줄이세요. JSON으로만 답하세요: {"title": "앞 이야기 제목(20자 이내)", "summary": "지금까지의 줄거리(5~8문장)", "keywords": ["핵심키워드"]}${extraGuide}`;
+  return `아래는 지금까지의 이야기를 시간 순서대로 정리한 장기 줄거리들입니다. 이것을 하나의 '앞 이야기' 단락으로 다시 압축해 주세요. 지금의 관계, 아직 지키지 않은 약속, 풀리지 않은 떡밥, 인물에게 일어난 큰 변화는 반드시 남기고, 지나간 세부 묘사는 줄이세요. JSON으로만 답하세요: {"title": "앞 이야기 제목(20자 이내)", "summary": "지금까지의 줄거리(5~8문장)", "keywords": ["핵심키워드"]}\n${SUMMARY_TONE_RULE}${extraGuide}`;
 }
 
 /** The last message an automatic scene summary covers. Cards written by hand summarize nothing, so they don't count. */
@@ -182,35 +242,14 @@ async function summarizeRange(
 
     const currentBoard = parseSceneBoard(chat.scene_board);
     const shouldSyncBoard = currentBoard.enabled && currentBoard.autoSyncWithSummary;
-    const { system, maxTokens } = buildShortSystemPrompt(shouldSyncBoard);
-    const model = resolveModelConfig(getAppSettings().memoryModelConfigId || null, true);
-    const res = await streamCompletion({
-      model,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: transcript },
-      ],
-      temperature: 0.3,
-      maxTokens,
-      demoMeta: {
-        charName: String(chat.char_name),
-        userName: "유저",
-        mode: "rp",
-        purpose: "memory",
-      },
-    });
-
-    recordLedger({
+    const parsed = await askSummarizer({
       chatId,
       purpose: "memory",
-      modelName: res.modelName,
-      inputTokens: res.inputTokens,
-      outputTokens: res.outputTokens,
-      reasoningTokens: res.reasoningTokens,
-      costUsd: res.costUsd,
+      charName: String(chat.char_name),
+      system: buildShortSystemPrompt(shouldSyncBoard),
+      user: transcript,
+      temperature: 0.3,
     });
-
-    const parsed = parseJsonLoose(res.content, String(chat.char_name));
     if (shouldSyncBoard && parsed.boardPatch) {
       const merged = mergeSceneBoardPatch(currentBoard, parsed.boardPatch);
       db.prepare("UPDATE chats SET scene_board = ?, updated_at = ? WHERE id = ?").run(
@@ -237,9 +276,15 @@ async function summarizeRange(
       preview: parsed.summary,
     });
 
-    // Auto-fold active short summaries into a long-term summary once threshold is reached
+    // Auto-fold active short summaries into a long-term summary once threshold is reached.
+    // The scene summary is already saved, so a failed fold doesn't fail it; the fold is tried
+    // again after the next scene summary.
     if (getAppSettings().memoryLongEnabled) {
-      await maybeFoldLongTerm(chatId, String(chat.char_name), false);
+      try {
+        await maybeFoldLongTerm(chatId, String(chat.char_name), false);
+      } catch (e) {
+        pushServerLog("error", "memory", `장기 줄거리 정리 실패: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
 
     return {
@@ -290,29 +335,15 @@ async function maybeFoldLongTerm(chatId: string, charName: string, force: boolea
     .map((m) => `[메시지 ${m.from_seq}-${m.to_seq}] ${m.title}: ${m.summary}`)
     .join("\n");
 
-  const model = resolveModelConfig(settings.memoryModelConfigId || null, true);
-  const res = await streamCompletion({
-    model,
-    messages: [
-      { role: "system", content: buildLongSystemPrompt() },
-      { role: "user", content: combined },
-    ],
-    temperature: 0.25,
-    maxTokens: 700,
-    demoMeta: { charName, userName: "유저", mode: "rp", purpose: "memory" },
-  });
-
-  recordLedger({
+  const parsed = await askSummarizer({
     chatId,
     purpose: "memory_fold",
-    modelName: res.modelName,
-    inputTokens: res.inputTokens,
-    outputTokens: res.outputTokens,
-    reasoningTokens: res.reasoningTokens,
-    costUsd: res.costUsd,
+    charName,
+    system: buildLongSystemPrompt(),
+    user: combined,
+    temperature: 0.25,
   });
 
-  const parsed = parseJsonLoose(res.content, charName);
   const id = crypto.randomUUID();
   const now = nowIso();
   const fromSeq = Number(toFold[0].from_seq);
@@ -375,29 +406,15 @@ export async function maybeFoldStorySoFar(chatId: string, charName: string): Pro
   const toFold = longs.slice(0, Math.max(2, Math.floor(longs.length / 2)));
   const combined = toFold.map((m) => `[메시지 ${m.fromSeq}-${m.toSeq}] ${m.title}: ${m.summary}`).join("\n");
 
-  const model = resolveModelConfig(settings.memoryModelConfigId || null, true);
-  const res = await streamCompletion({
-    model,
-    messages: [
-      { role: "system", content: buildStorySoFarPrompt() },
-      { role: "user", content: combined },
-    ],
-    temperature: 0.25,
-    maxTokens: 900,
-    demoMeta: { charName, userName: "유저", mode: "rp", purpose: "memory" },
-  });
-
-  recordLedger({
+  const parsed = await askSummarizer({
     chatId,
     purpose: "memory_fold",
-    modelName: res.modelName,
-    inputTokens: res.inputTokens,
-    outputTokens: res.outputTokens,
-    reasoningTokens: res.reasoningTokens,
-    costUsd: res.costUsd,
+    charName,
+    system: buildStorySoFarPrompt(),
+    user: combined,
+    temperature: 0.25,
   });
 
-  const parsed = parseJsonLoose(res.content, charName);
   const id = crypto.randomUUID();
   const now = nowIso();
   const fromSeq = toFold[0].fromSeq;
@@ -441,10 +458,8 @@ export async function regenerateMemory(memoryId: string): Promise<MemoryCard | n
   const toSeq = Number(cur.to_seq || 0);
   const kind = cur.kind === "long" ? "long" : "short";
 
-  const model = resolveModelConfig(getAppSettings().memoryModelConfigId || null, true);
   let systemPrompt = "";
   let userContent = "";
-  let maxTokens = 650;
 
   if (kind === "short") {
     const msgs = db
@@ -462,9 +477,7 @@ export async function regenerateMemory(memoryId: string): Promise<MemoryCard | n
     } else {
       userContent = summaryTranscript(msgs);
     }
-    const built = buildShortSystemPrompt();
-    systemPrompt = built.system;
-    maxTokens = built.maxTokens;
+    systemPrompt = buildShortSystemPrompt();
   } else {
     const childShorts = db
       .prepare(
@@ -495,31 +508,16 @@ export async function regenerateMemory(memoryId: string): Promise<MemoryCard | n
           : `${cur.title}: ${cur.summary}`;
     }
     systemPrompt = storySoFar ? buildStorySoFarPrompt() : buildLongSystemPrompt();
-    maxTokens = storySoFar ? 900 : 750;
   }
 
-  const res = await streamCompletion({
-    model,
-    messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userContent },
-    ],
-    temperature: 0.3,
-    maxTokens,
-    demoMeta: { charName, userName: "유저", mode: "rp", purpose: "memory" },
-  });
-
-  recordLedger({
+  const parsed = await askSummarizer({
     chatId,
     purpose: "memory_regen",
-    modelName: res.modelName,
-    inputTokens: res.inputTokens,
-    outputTokens: res.outputTokens,
-    reasoningTokens: res.reasoningTokens,
-    costUsd: res.costUsd,
+    charName,
+    system: systemPrompt,
+    user: userContent,
+    temperature: 0.3,
   });
-
-  const parsed = parseJsonLoose(res.content, charName);
   db.prepare("UPDATE memories SET title = ?, summary = ?, keywords = ? WHERE id = ?").run(
     parsed.title,
     parsed.summary,
@@ -531,27 +529,46 @@ export async function regenerateMemory(memoryId: string): Promise<MemoryCard | n
   return rowToMemory(updated);
 }
 
-function parseJsonLoose(
-  raw: string,
-  fallbackName: string
-): { title: string; summary: string; keywords: string[]; boardPatch?: BoardPatchPayload } {
-  const match = raw.match(/\{[\s\S]*\}/);
-  if (match) {
+/**
+ * The card in a summary reply, or null when the reply was cut off before it ended. A complete reply
+ * is kept whole: well-formed JSON as it is, JSON with a stray quote inside the summary by its fields,
+ * and a reply that ignored the JSON format as plain text.
+ */
+export function readSummaryReply(reply: string, fallbackName: string, cutOff = false): SummaryReply | null {
+  const raw = reply.replace(/```(?:json)?/gi, "").trim();
+  if (!raw) return null;
+  const open = raw.indexOf("{");
+  if (open < 0) {
+    if (cutOff) return null;
+    return { title: `${fallbackName}와의 장면 기록`, summary: raw, keywords: [fallbackName] };
+  }
+  const close = raw.lastIndexOf("}");
+  if (close > open) {
     try {
-      const obj = JSON.parse(match[0]);
-      return {
-        title: String(obj.title || `${fallbackName}와의 기억`).slice(0, 80),
-        summary: String(obj.summary || raw.slice(0, 300)),
-        keywords: Array.isArray(obj.keywords) ? obj.keywords.map(String).slice(0, 8) : [],
-        boardPatch: obj.boardPatch && typeof obj.boardPatch === "object" ? (obj.boardPatch as BoardPatchPayload) : undefined,
-      };
+      const obj = JSON.parse(raw.slice(open, close + 1)) as Record<string, unknown>;
+      if (typeof obj.summary === "string" && obj.summary.trim()) {
+        return {
+          title: String(obj.title || `${fallbackName}와의 기억`).slice(0, 80),
+          summary: obj.summary.trim(),
+          keywords: Array.isArray(obj.keywords) ? obj.keywords.map(String).slice(0, 8) : [],
+          boardPatch: obj.boardPatch && typeof obj.boardPatch === "object" ? (obj.boardPatch as BoardPatchPayload) : undefined,
+        };
+      }
     } catch {
-      // fall through
+      // A stray quote inside a field: read the fields by where they end instead.
+    }
+    const body = raw.slice(open, close + 1);
+    const summary = body.match(/"summary"\s*:\s*"([\s\S]*)"\s*(?:,\s*"(?:keywords|boardPatch|title)"|}\s*$)/);
+    if (summary && summary[1].trim()) {
+      const unquote = (v: string) => v.replace(/\\n/g, "\n").replace(/\\(["\\/])/g, "$1").trim();
+      const title = body.match(/"title"\s*:\s*"([^\n]*?)"\s*,\s*"/);
+      return {
+        title: (title ? unquote(title[1]) : `${fallbackName}와의 기억`).slice(0, 80),
+        summary: unquote(summary[1].replace(/"\s*,\s*"(?:keywords|boardPatch|title)"[\s\S]*$/, "")),
+        keywords: [fallbackName],
+      };
     }
   }
-  return {
-    title: `${fallbackName}와의 장면 기록`,
-    summary: raw.trim().slice(0, 320),
-    keywords: [fallbackName],
-  };
+  // The JSON never closed, or closed without a summary: the reply ran out before the card did.
+  return null;
 }

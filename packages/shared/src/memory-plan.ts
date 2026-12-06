@@ -18,6 +18,16 @@ export function memoryLineTokens(card: Pick<MemoryCard, "kind" | "title" | "summ
   return estimateTokens(memoryLine(card)) + 2;
 }
 
+/**
+ * About how long a card is meant to be, in tokens (title and summary, as the memory window counts
+ * them), following the summary length the prompts ask for. A longer card is still kept whole and
+ * sent as it is; the memory window only shows it in red, so the user can trim it if they want.
+ */
+export function memoryCardTarget(kind: MemoryCard["kind"], summaryLength: AppSettings["memorySummaryLength"] | undefined): number {
+  if (kind === "long") return 500;
+  return summaryLength === "very_short" ? 100 : summaryLength === "normal" ? 350 : 200;
+}
+
 export interface MemoryPick<T> {
   /** Cards to send, in prompt order: long summaries, cards written by hand, pinned, then recent. Oldest first in each group. */
   cards: T[];

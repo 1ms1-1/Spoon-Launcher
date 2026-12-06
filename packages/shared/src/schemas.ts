@@ -562,6 +562,8 @@ export const appSettingsSchema = z.object({
   // Opened by "단계" (Settings): advanced tools stay hidden until the user turns them on.
   unlockRegex: z.boolean().default(false),
   showReasoning: z.boolean().default(false),
+  /** How hard reasoning models think before they answer, for every model ("auto" = the model decides). */
+  reasoningLevel: z.enum(["auto", "low", "medium", "high"]).default("auto"),
   // Show ₩/$ amounts. Off = token counts only.
   showPrices: z.boolean().default(true),
   // Draw a scene illustration automatically after each new AI reply in RP rooms.
