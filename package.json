@@ -1,0 +1,23 @@
+{
+  "name": "spoon-launcher",
+  "version": "0.1.0-beta.1",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "dev:server": "pnpm --filter @spoon/server dev",
+    "dev:client": "pnpm --filter @spoon/client dev",
+    "build": "pnpm --filter @spoon/shared build && pnpm --filter @spoon/client build && pnpm --filter @spoon/server build",
+    "start": "pnpm --filter @spoon/server start",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @spoon/server test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.2"
+  }
+}

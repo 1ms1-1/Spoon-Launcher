@@ -1,0 +1,179 @@
+.prose {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  /* Card/AI HTML stays inside its own message box: positioned elements can't cover the rest of the app. */
+  contain: layout paint;
+}
+
+.prose p {
+  margin: 0 0 14px;
+}
+.prose p:last-child {
+  margin-bottom: 0;
+}
+
+:global([data-para-space="compact"]) .prose p {
+  margin-bottom: 8px;
+}
+:global([data-para-space="wide"]) .prose p {
+  margin-bottom: 22px;
+}
+:global([data-indent="on"]) .prose p {
+  text-indent: 1em;
+}
+:global([data-text-align="justify"]) .prose p {
+  text-align: justify;
+}
+
+.prose hr {
+  border: none;
+  border-top: 1px solid var(--sp-border-strong);
+  margin: 18px 0;
+}
+
+.prose blockquote {
+  margin: 12px 0;
+  padding: 6px 14px;
+  border-left: 3px solid var(--sp-accent);
+  background: var(--sp-surface);
+  border-radius: 0 10px 10px 0;
+  color: var(--sp-text-2);
+}
+
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4 {
+  margin: 16px 0 8px;
+  font-weight: 800;
+  line-height: 1.35;
+}
+
+.prose h1 { font-size: 1.28em; }
+.prose h2 { font-size: 1.16em; }
+.prose h3 { font-size: 1.06em; }
+
+.prose :global(.sp-md-em),
+.prose em,
+.prose i {
+  color: var(--sp-text-2);
+  font-style: italic;
+}
+
+.prose :global(.sp-md-code),
+.prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--sp-surface-2);
+}
+
+.prose pre {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border);
+  overflow-x: auto;
+  margin: 12px 0;
+}
+.prose pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.prose details {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border);
+}
+
+.prose summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--sp-text);
+}
+
+.prose img {
+  max-width: 100%;
+  border-radius: 12px;
+  margin: 10px auto;
+  display: block;
+}
+
+:global([data-img-display="hide"]) .prose img {
+  display: none;
+}
+
+:global([data-img-align="left"]) .prose img {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+:global([data-img-align="right"]) .prose img {
+  margin-left: auto;
+  margin-right: 0;
+}
+
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0;
+  font-size: 0.92em;
+}
+.prose th,
+.prose td {
+  border: 1px solid var(--sp-border);
+  padding: 6px 10px;
+  text-align: left;
+}
+.prose th {
+  background: var(--sp-surface);
+  font-weight: 700;
+}
+
+/* <JsxTag /> in a reply that no UI component is registered for */
+.missingComp {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px dashed rgba(217, 119, 6, 0.55);
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--sp-text-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-indent: 0;
+  font-style: normal;
+}
+
+.missingComp strong {
+  color: #b45309;
+  font-size: 13px;
+}
+
+:global([data-theme="dark"]) .missingComp strong {
+  color: #f59e0b;
+}
+
+.missingComp details summary {
+  cursor: pointer;
+  color: var(--sp-text-muted);
+  font-size: 12px;
+}
+
+.missingComp pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sp-surface);
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11.5px;
+  max-height: 200px;
+  overflow: auto;
+}

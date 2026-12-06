@@ -1,0 +1,351 @@
+.popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  width: 376px;
+  max-width: calc(100vw - 24px);
+  background: var(--sp-card);
+  border: 1px solid var(--sp-border-strong);
+  border-radius: 18px;
+  box-shadow: var(--sp-shadow-lg);
+  overflow: hidden;
+  z-index: 45;
+  animation: fadePop 0.14s ease-out;
+}
+
+.topBar {
+  padding: 8px 12px;
+  background: var(--sp-surface);
+  border-bottom: 1px solid var(--sp-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--sp-text-2);
+}
+
+.tabGroup {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--sp-surface-2);
+  padding: 3px;
+  border-radius: 10px;
+}
+
+.tabBtn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--sp-text-2);
+}
+
+.tabActive {
+  background: var(--sp-card);
+  color: var(--sp-accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+}
+
+.topBar strong {
+  color: var(--sp-text);
+}
+
+.muted {
+  color: var(--sp-text-muted);
+}
+
+.pinnedBar {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--sp-border);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+}
+
+.pinLabel {
+  color: var(--sp-text-muted);
+  display: flex;
+  flex-shrink: 0;
+}
+
+.pinChip {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--sp-surface);
+  color: var(--sp-text-2);
+}
+
+.pinChipActive {
+  background: var(--sp-accent-soft);
+  color: var(--sp-accent);
+}
+
+.body {
+  display: flex;
+  height: 270px;
+}
+
+.rail {
+  width: 68px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--sp-border);
+  background: var(--sp-surface);
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+}
+
+.railBtn,
+.railAdd {
+  width: 100%;
+  padding: 7px 4px;
+  border-radius: 11px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--sp-text-muted);
+  border: 1px solid transparent;
+}
+
+.railBtn:hover,
+.railAdd:hover {
+  background: var(--sp-surface-2);
+  color: var(--sp-text);
+}
+
+.railActive {
+  background: var(--sp-card);
+  border-color: var(--sp-border);
+  color: var(--sp-text);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
+}
+
+.list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.modelRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 0.12s ease;
+}
+
+.modelRow:hover {
+  background: var(--sp-surface);
+}
+
+.modelActive {
+  background: var(--sp-accent-soft);
+  border-color: transparent;
+}
+
+.pinBtn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sp-text-muted);
+  flex-shrink: 0;
+}
+
+.pinBtnOn {
+  color: var(--sp-accent);
+}
+
+.modelInfo {
+  flex: 1;
+  min-width: 0;
+}
+
+.modelName {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--sp-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modelDesc {
+  font-size: 11px;
+  color: var(--sp-text-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modelPrice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+  font-size: 11.5px;
+}
+
+.priceType {
+  font-size: 10px;
+  color: var(--sp-text-muted);
+}
+
+.meterBody {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.meterHero {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 11px 13px;
+  border-radius: 13px;
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border);
+}
+
+.meterSub {
+  display: block;
+  font-size: 11px;
+  color: var(--sp-text-muted);
+}
+
+.meterMain {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--sp-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.meterMax {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--sp-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.meterRows {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.meterRow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.meterRowTop {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--sp-text-2);
+  font-weight: 600;
+}
+
+.meterNums {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.meterTrack {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--sp-surface-2);
+  overflow: hidden;
+}
+
+.meterFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--sp-accent);
+}
+
+.meterFoot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--sp-text-muted);
+  padding-top: 8px;
+  border-top: 1px solid var(--sp-border);
+}
+
+@media (max-width: 480px) {
+  .popover {
+    right: -6px;
+    width: calc(100vw - 20px);
+  }
+  .rail {
+    width: 56px;
+    padding: 6px 4px;
+  }
+}
+
+/* Connection name under the rail icon: up to two lines, never wider than the rail */
+.railLabel {
+  max-width: 100%;
+  text-align: center;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Which API connection the listed models belong to (shown when there are several) */
+.listHead {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 10px 8px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--sp-border);
+  font-size: 12px;
+  min-width: 0;
+}
+.listHead strong {
+  color: var(--sp-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.listHead span {
+  font-size: 11px;
+  color: var(--sp-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinChipConn {
+  font-weight: 500;
+  opacity: 0.7;
+}

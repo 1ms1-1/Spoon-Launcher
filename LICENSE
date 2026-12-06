@@ -1,0 +1,76 @@
+스푼 런처 (Spoon Launcher) 이용 조건
+
+Copyright (c) 2026 1ms1. All rights reserved.
+
+이 저장소의 코드와 문서(아래 "이 프로그램")의 저작권은 1ms1(아래 "저작자")에게 있습니다.
+이 프로그램은 오픈소스가 아니며, 아래에 적힌 범위 안에서만 쓸 수 있습니다.
+적혀 있지 않은 권리는 모두 저작자에게 있습니다.
+
+1. 공식 배포처
+   이 프로그램은 "AI 채팅 프론트엔드 미니 갤러리"(아래 "갤러리")를 통해 안내하고 배포합니다.
+   저장소 링크가 공개되어 있는 동안, 이 프로그램은 갤러리 안에서 안내된 방법으로만 이용할 수 있습니다.
+   이 프로그램이나 저장소 링크를 갤러리 밖(다른 커뮤니티, 사이트, 단체 채팅방 등)에 다시 올리거나 퍼뜨리면 안 됩니다.
+
+2. 하면 안 되는 것
+   가. 상업적 이용: 이 프로그램이나 그 일부를 팔거나, 유료 서비스·유료 후원 보상·광고 수익 등 돈을 버는 데 쓰는 것
+   나. 재배포: 이 프로그램을 그대로 또는 고쳐서 다른 사람에게 배포하는 것
+       (고친 버전, 묶음 파일, 설치 파일, 다른 사람이 접속해 쓰는 호스팅 서비스를 모두 포함합니다)
+
+3. 해도 되는 것
+   가. 개인 이용: 본인의 컴퓨터, 휴대폰, 서버에서 본인이 쓰는 것
+   나. 개인적인 수정: 본인이 쓰려고 코드를 고치는 것. 고친 결과물은 2-나에 따라 다른 사람에게 배포할 수 없습니다.
+
+4. 허락을 받은 경우
+   2에 해당하는 이용과, 이 프로그램의 코드를 다른 프로젝트에 가져다 쓰는 것은
+   저작자에게 허락을 받은 경우에만, 허락받은 범위 안에서 할 수 있습니다.
+
+5. 기여
+   풀 리퀘스트 등으로 보내 주신 코드는, 저작자가 이 프로그램에 넣어 이 조건으로 배포해도 된다고 허락한 것으로 봅니다.
+
+6. GitHub
+   GitHub 이용약관에 따라 저장소를 보거나 GitHub 안에서 포크하는 것은 이 조건으로 막지 않습니다.
+   다만 포크나 사본을 다른 사람이 받아 쓰도록 안내하거나 배포하는 것은 2-나에 해당합니다.
+
+7. 다른 사람의 저작물
+   이 프로그램에 들어 있는 외부 라이브러리, 아이콘, 글꼴은 이 조건이 아니라 각자의 라이선스를 따릅니다.
+   (예: packages/client/src/assets/provider-icons/LICENSE, FONTS-LICENSE.md, 각 라이브러리의 라이선스)
+
+8. 사용자의 데이터
+   이 프로그램으로 만든 캐릭터, 대화, 설정 같은 사용자의 데이터는 사용자의 것입니다.
+   이 조건은 그 데이터에 어떤 권리도 주장하지 않습니다.
+
+9. 보증 없음
+   이 프로그램은 "있는 그대로" 제공됩니다. 저작자는 이 프로그램이 오류 없이 동작하거나 특정 목적에 맞는다고
+   보증하지 않으며, 이 프로그램을 써서 생긴 손해(데이터 손실, AI 서비스 이용 요금 등)에 책임지지 않습니다.
+
+10. 조건을 어긴 경우
+   이 조건을 어기면 이 프로그램을 쓸 수 있는 허락은 그때 바로 끝납니다.
+
+한국어 본문과 아래 영어 번역의 뜻이 다르면 한국어 본문을 따릅니다.
+
+--------------------------------------------------------------------------------
+
+Spoon Launcher — Terms of Use (English translation; the Korean text above prevails)
+
+Copyright (c) 2026 1ms1. All rights reserved.
+
+The code and documents in this repository ("the Program") are owned by 1ms1 ("the Author").
+The Program is not open source. You may use it only as allowed below; all other rights are reserved.
+
+1. Official channel. The Program is announced and distributed through the "AI 채팅 프론트엔드 미니 갤러리"
+   ("the Gallery"). While the repository link is public, the Program may be used only as announced in the Gallery.
+   Do not repost or spread the Program or the repository link outside the Gallery.
+2. Not allowed: (a) commercial use of the Program or any part of it; (b) redistributing the Program, modified or not
+   (including modified versions, bundles, installers and hosted services that others use).
+3. Allowed: (a) personal use on your own devices or server; (b) modifying the code for your own use. Modified
+   versions may not be distributed (see 2(b)).
+4. Anything in section 2, and reusing the Program's code in other projects, is allowed only with the Author's
+   permission and only within the scope of that permission.
+5. Contributions (such as pull requests) may be included in the Program and distributed under these terms.
+6. Viewing the repository and forking it on GitHub, as GitHub's Terms of Service allow, is not restricted by these
+   terms. Directing others to use, or distributing, a fork or copy counts as redistribution under 2(b).
+7. Third-party libraries, icons and fonts included in the Program remain under their own licenses.
+8. Characters, chats and settings you create with the Program are yours; these terms claim no rights to them.
+9. The Program is provided "as is", without warranty of any kind. The Author is not liable for any damages arising
+   from its use, including data loss or charges from AI services.
+10. Any breach of these terms ends your permission to use the Program immediately.

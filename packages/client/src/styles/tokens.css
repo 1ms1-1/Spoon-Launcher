@@ -1,0 +1,165 @@
+:root,
+[data-theme="white"] {
+  --sp-bg: #ffffff;
+  --sp-surface: #f7f8fa;
+  --sp-surface-2: #eff1f5;
+  --sp-card: #ffffff;
+  --sp-sidebar: #f8f9fb;
+  --sp-border: #eaedf2;
+  --sp-border-strong: #d8dee8;
+  --sp-text: #191f28;
+  --sp-text-2: #4e5968;
+  --sp-text-muted: #8b95a1;
+  --sp-chat-bg: #ffffff;
+  --sp-bubble-user: #f1f3f7;
+  --sp-bubble-ai: #ffffff;
+  --sp-talk-bg: #f3f5f9;
+  --sp-talk-user: #fee7ee;
+  --sp-talk-ai: #ffffff;
+  --sp-overlay: rgba(15, 23, 42, 0.36);
+  --sp-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+  --sp-shadow-lg: 0 18px 46px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="paper"] {
+  --sp-bg: #f6f3ec;
+  --sp-surface: #efeae0;
+  --sp-surface-2: #e6dfd1;
+  --sp-card: #fbf9f4;
+  --sp-sidebar: #f2ede3;
+  --sp-border: #e4ddd0;
+  --sp-border-strong: #d4cbb9;
+  --sp-text: #2a2520;
+  --sp-text-2: #574e45;
+  --sp-text-muted: #8c8174;
+  --sp-chat-bg: #f6f3ec;
+  --sp-bubble-user: #ebe4d7;
+  --sp-bubble-ai: #fbf9f4;
+  --sp-talk-bg: #efeae0;
+  --sp-talk-user: #f7e1d7;
+  --sp-talk-ai: #fbf9f4;
+  --sp-overlay: rgba(42, 37, 32, 0.38);
+  --sp-shadow: 0 10px 28px rgba(42, 37, 32, 0.08);
+  --sp-shadow-lg: 0 18px 46px rgba(42, 37, 32, 0.14);
+}
+
+[data-theme="dark"] {
+  --sp-bg: #14161b;
+  --sp-surface: #1c1f26;
+  --sp-surface-2: #242832;
+  --sp-card: #1a1d24;
+  --sp-sidebar: #171920;
+  --sp-border: #272b35;
+  --sp-border-strong: #363c4a;
+  --sp-text: #eceff4;
+  --sp-text-2: #b4bcc8;
+  --sp-text-muted: #7b8597;
+  --sp-chat-bg: #14161b;
+  --sp-bubble-user: #242834;
+  --sp-bubble-ai: #1b1e25;
+  --sp-talk-bg: #121419;
+  --sp-talk-user: #312330;
+  --sp-talk-ai: #1f232c;
+  --sp-overlay: rgba(0, 0, 0, 0.58);
+  --sp-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+  --sp-shadow-lg: 0 20px 54px rgba(0, 0, 0, 0.55);
+}
+
+:root,
+[data-accent="coral"] {
+  --sp-accent: #f0567d;
+  --sp-accent-hover: #df436b;
+  --sp-accent-soft: rgba(240, 86, 125, 0.12);
+  --sp-accent-text: #ffffff;
+  --sp-dialogue: #2a63c4;
+}
+[data-theme="dark"][data-accent="coral"] {
+  --sp-dialogue: #8cb7ff;
+}
+
+[data-accent="blue"] {
+  --sp-accent: #2f7cf6;
+  --sp-accent-hover: #1f6be3;
+  --sp-accent-soft: rgba(47, 124, 246, 0.12);
+  --sp-accent-text: #ffffff;
+  --sp-dialogue: #225fc9;
+  --sp-talk-user: #e3eeff;
+}
+[data-theme="dark"][data-accent="blue"] {
+  --sp-dialogue: #7cb4ff;
+  --sp-talk-user: #1e2d47;
+}
+
+[data-accent="mint"] {
+  --sp-accent: #10b981;
+  --sp-accent-hover: #0ea271;
+  --sp-accent-soft: rgba(16, 185, 129, 0.13);
+  --sp-accent-text: #ffffff;
+  --sp-dialogue: #0c845f;
+  --sp-talk-user: #dff7ee;
+}
+[data-theme="dark"][data-accent="mint"] {
+  --sp-dialogue: #6ee7b7;
+  --sp-talk-user: #18362c;
+}
+
+/* 흑백: black on light screens, near-white on dark ones. Dialogue keeps the normal text color. */
+[data-accent="mono"] {
+  --sp-accent: #222226;
+  --sp-accent-hover: #000000;
+  --sp-accent-soft: rgba(34, 34, 38, 0.07);
+  --sp-accent-text: #ffffff;
+  --sp-dialogue: var(--sp-text);
+  --sp-talk-user: #ececef;
+}
+[data-theme="paper"][data-accent="mono"] {
+  --sp-talk-user: #e4ded3;
+}
+[data-theme="dark"][data-accent="mono"] {
+  --sp-accent: #e6e6ea;
+  --sp-accent-hover: #ffffff;
+  --sp-accent-soft: rgba(230, 230, 234, 0.1);
+  --sp-accent-text: #111114;
+  --sp-talk-user: #2a2a31;
+}
+
+@font-face {
+  font-family: "Paperlogy";
+  src: url("https://cdn.jsdelivr.net/gh/projectnoonnu/2408-3@1.0/Paperlogy-4Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Paperlogy";
+  src: url("https://cdn.jsdelivr.net/gh/projectnoonnu/2408-3@1.0/Paperlogy-6SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Paperlogy";
+  src: url("https://cdn.jsdelivr.net/gh/projectnoonnu/2408-3@1.0/Paperlogy-7Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "GyeonggiBatang";
+  src: url("https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_one@1.0/GyeonggiBatang.woff") format("woff");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --sp-font-sans: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --sp-font-serif: "KoPubBatang", "Noto Serif KR", "Batang", Georgia, serif;
+  --sp-font-paperlogy: "Paperlogy", "Pretendard", -apple-system, sans-serif;
+  --sp-font-gyeonggi: "GyeonggiBatang", "KoPubBatang", "Noto Serif KR", Georgia, serif;
+  --sp-radius-sm: 8px;
+  --sp-radius-md: 12px;
+  --sp-radius-lg: 16px;
+  --sp-radius-xl: 22px;
+  --sp-radius-full: 9999px;
+}
