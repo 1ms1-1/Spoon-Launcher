@@ -23,7 +23,7 @@ export function OnboardingModal() {
   if (!onboardingOpen) return null;
 
   const preset = PROVIDER_PRESETS.find((p) => p.kind === provider) ?? PROVIDER_PRESETS[1];
-  const quickProviders: ProviderKind[] = ["anthropic", "gemini", "openai", "deepseek", "openrouter", "linkapi", "custom"];
+  const quickProviders: ProviderKind[] = ["anthropic", "gemini", "openai", "deepseek", "openrouter", "nanogpt", "linkapi", "custom"];
   const effectiveBaseUrl = baseUrl || preset.defaultBaseUrl;
   const suggestedName = suggestConnectionName(provider, effectiveBaseUrl, connections);
 

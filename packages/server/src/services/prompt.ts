@@ -44,6 +44,10 @@ export interface AssembledPrompt {
   breakdown: PromptTokenBreakdown;
   activeMemoryIds: string[];
   activeLorebookCount: number;
+  /** Room left for what is sent: the preset's context size minus the room kept for the reply. */
+  inputLimitTokens: number;
+  /** Recent messages that did not fit and were left out (the oldest ones). */
+  droppedMessages: number;
 }
 
 /**
@@ -565,5 +569,7 @@ export function assembleChatPrompt(opts: {
     },
     activeMemoryIds,
     activeLorebookCount,
+    inputLimitTokens: Math.max(1, contextLimit - maxTokens),
+    droppedMessages: rawWindow.length - historyMessages.length,
   };
 }

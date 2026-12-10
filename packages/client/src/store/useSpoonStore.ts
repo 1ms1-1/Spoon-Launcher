@@ -36,7 +36,9 @@ export interface ConfirmDialogState {
   confirmText?: string;
   cancelText?: string;
   danger?: boolean;
-  resolve: (ok: boolean) => void;
+  /** Other ways to go ahead, shown between cancel and confirm; picking one answers with its key. */
+  choices?: Array<{ key: string; text: string }>;
+  resolve: (ok: boolean | string) => void;
 }
 
 export function resolveFontCss(fontFamily: AppSettings["fontFamily"]): string {
@@ -91,8 +93,8 @@ interface SpoonState {
   confirmDialog: ConfirmDialogState | null;
 
   toast: (text: string) => void;
-  askConfirm: (opts: Omit<ConfirmDialogState, "resolve">) => Promise<boolean>;
-  resolveConfirm: (ok: boolean) => void;
+  askConfirm: (opts: Omit<ConfirmDialogState, "resolve">) => Promise<boolean | string>;
+  resolveConfirm: (ok: boolean | string) => void;
   setPage: (page: PageId) => void;
   /** Settings tab to open next (from the help page and elsewhere). */
   settingsTab: string | null;
@@ -234,7 +236,7 @@ export const useSpoonStore = create<SpoonState>((set, get) => ({
   },
 
   askConfirm: (opts) =>
-    new Promise<boolean>((resolve) => {
+    new Promise<boolean | string>((resolve) => {
       set({ confirmDialog: { ...opts, resolve } });
     }),
 

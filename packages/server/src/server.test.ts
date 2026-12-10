@@ -1222,6 +1222,81 @@ describe("Spoon Launcher Server Integration", () => {
     assert.equal(empty.status, 400);
   });
 
+  it("trash: deleted messages and single swipes can be put back, and unused pictures go when a batch is purged", async () => {
+    const json = { "content-type": "application/json" };
+    const db = getDb();
+    const chatId = ((await (await app.request("/api/chats", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ characterId: "char-toru", mode: "rp" }),
+    })).json()) as { data: { id: string } }).data.id;
+    const addMsg = async (content: string) =>
+      ((await (await app.request(`/api/chats/${chatId}/messages`, {
+        method: "POST",
+        headers: json,
+        body: JSON.stringify({ role: "user", content }),
+      })).json()) as { data: { id: string } }).data.id;
+    const seqs = () =>
+      (db.prepare("SELECT seq FROM messages WHERE chat_id = ? ORDER BY seq").all(chatId) as Array<{ seq: number }>).map((r) => r.seq);
+    const trash = async () =>
+      ((await (await app.request(`/api/chats/${chatId}/trash`)).json()) as { data: Array<{ id: string; kind: string; count: number }> }).data;
+
+    const before = seqs();
+    const m1 = await addMsg("하나");
+    await addMsg("둘");
+    await addMsg("셋");
+    const all = seqs();
+    assert.equal(all.length, before.length + 3);
+
+    // "이후 전부 삭제" is one batch, and comes back in its old place.
+    assert.equal((await app.request(`/api/messages/${m1}?cascade=true`, { method: "DELETE" })).status, 200);
+    assert.deepEqual(seqs(), before);
+    let batches = await trash();
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0]!.count, 3);
+    const back = (await (await app.request(`/api/trash/${batches[0]!.id}/restore`, { method: "POST" })).json()) as {
+      data: { restored: number; appended: boolean };
+    };
+    assert.deepEqual(back.data, { chatId, restored: 3, appended: false });
+    assert.deepEqual(seqs(), all);
+    assert.equal((await trash()).length, 0);
+
+    // A second swipe can go alone; the only one left cannot.
+    const first = db.prepare("SELECT active_swipe_id FROM messages WHERE id = ?").get(m1) as { active_swipe_id: string };
+    db.prepare("INSERT INTO swipes (id, message_id, content, created_at) VALUES ('sw-extra', ?, '다른 답', ?)").run(m1, new Date().toISOString());
+    db.prepare("UPDATE messages SET active_swipe_id = 'sw-extra' WHERE id = ?").run(m1);
+    assert.equal((await app.request("/api/swipes/sw-extra", { method: "DELETE" })).status, 200);
+    assert.equal((db.prepare("SELECT active_swipe_id FROM messages WHERE id = ?").get(m1) as { active_swipe_id: string }).active_swipe_id, first.active_swipe_id);
+    assert.equal((await app.request(`/api/swipes/${first.active_swipe_id}`, { method: "DELETE" })).status, 400);
+    batches = await trash();
+    assert.equal(batches[0]!.kind, "swipe");
+    assert.equal((await app.request(`/api/trash/${batches[0]!.id}/restore`, { method: "POST" })).status, 200);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM swipes WHERE message_id = ?").get(m1) as { n: number }).n, 2);
+
+    // A picture only this message used is removed once the batch leaves the trash; one a persona also uses stays.
+    const { saveAssetBuffer } = await import("./services/transfer.js");
+    const { config } = await import("./core/config.js");
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const fileOf = (url: string) => path.join(config.dataDir, "assets", path.basename(url));
+    const lonely = saveAssetBuffer(Buffer.from("only-in-this-message"), "png");
+    const shared = saveAssetBuffer(Buffer.from("also-an-avatar"), "png");
+    db.prepare("UPDATE personas SET avatar_url = ? WHERE id = (SELECT id FROM personas LIMIT 1)").run(shared);
+    const pic = await addMsg(`![그림](${lonely}) ![그림](${shared})`);
+    await app.request(`/api/messages/${pic}`, { method: "DELETE" });
+    assert.ok(fs.existsSync(fileOf(lonely)), "still restorable while in the trash");
+    assert.equal((await app.request(`/api/chats/${chatId}/trash`, { method: "DELETE" })).status, 200);
+    assert.ok(!fs.existsSync(fileOf(lonely)));
+    assert.ok(fs.existsSync(fileOf(shared)));
+    fs.rmSync(fileOf(shared));
+
+    // "번역만 고치기" keeps the original text.
+    await app.request(`/api/messages/${m1}`, { method: "PATCH", headers: json, body: JSON.stringify({ translationText: "고친 번역" }) });
+    const sw = db.prepare("SELECT content, translation FROM swipes WHERE id = ?").get(first.active_swipe_id) as { content: string; translation: string };
+    assert.equal(sw.content, "하나");
+    assert.equal((JSON.parse(sw.translation) as { text: string }).text, "고친 번역");
+  });
+
   it("explains a 404 from the AI service in plain words and logs which model failed", async () => {
     const { createServer } = await import("node:http");
     const fake = createServer((_req, res) => {

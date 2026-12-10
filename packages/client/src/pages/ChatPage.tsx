@@ -13,6 +13,7 @@ import {
 import { api, streamPost } from "../store/api";
 import { copyText } from "../lib/clipboard";
 import { countReplyChars } from "../lib/charCount";
+import { noticeReplyArrived } from "../lib/replyNotice";
 import { swipeRightHandlers } from "../lib/swipe";
 import { shortConnectionLabels } from "../store/connectionNames";
 import { displayRulesForRoom, roomPresetId } from "../store/regexForRoom";
@@ -219,6 +220,10 @@ export function ChatPage() {
   /** RP reply whose folded tools (copy, continue, capture...) are open on phones. */
   const [openToolsMsgId, setOpenToolsMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
+  /** The edit box holds the Korean translation, not the original ("번역 고치기"). */
+  const [editingTranslation, setEditingTranslation] = useState(false);
+  /** Scrolled up away from the newest message: shows the "맨 아래로" button. */
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [reactionTargetId, setReactionTargetId] = useState<string | null>(null);
@@ -357,6 +362,10 @@ export function ChatPage() {
       inputRef.current?.focus();
     }
     if (action === "chat") {
+      if (done) {
+        const chat = st.chats.find((c) => c.id === chatId);
+        noticeReplyArrived(chat?.characterName ?? "캐릭터");
+      }
       if (done) setGenFailure(null);
       else if (failReason) setGenFailure({ chatId, reason: failReason });
       else if (stopped) setGenFailure({ chatId, reason: "응답을 멈췄어요." });
@@ -439,6 +448,16 @@ export function ChatPage() {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [activeChat?.id, messages.length, streamText, settings.autoScroll]);
+
+  const onChatScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const away = el.scrollHeight - el.scrollTop - el.clientHeight > 320;
+    if (away !== awayFromBottom) setAwayFromBottom(away);
+  };
+  const scrollToBottom = () => {
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  };
 
   useEffect(() => {
     if (!activeChat?.id) return;
@@ -614,7 +633,7 @@ export function ChatPage() {
     const images = [...msg.content.matchAll(ATTACHED_IMAGE_RE)].map((m) => m[1]);
     const text = msg.content.replace(ATTACHED_IMAGE_RE, "").trim();
     try {
-      await api(`/api/messages/${msg.id}`, { method: "DELETE" });
+      await api(`/api/messages/${msg.id}?discard=true`, { method: "DELETE" });
     } catch (e) {
       toast(e instanceof Error ? e.message : "메시지를 되돌리지 못했어요");
       return;
@@ -652,6 +671,20 @@ export function ChatPage() {
 
   // ---- Foreign-language replies: the AI writes in another language, the screen shows Korean ----
   const canTranslate = settings.featureStage >= 2 || Boolean(activeChat?.outputLang);
+
+  // How full the room for sent text is, drawn as a thin line under the model button.
+  const ctxGauge = (() => {
+    const ctx = costEstimate?.context;
+    if (!ctx || ctx.limitTokens <= 0 || costEstimate.priceSource === "demo") return null;
+    const pct = Math.min(100, Math.round((ctx.usedTokens / ctx.limitTokens) * 100));
+    const dropped =
+      ctx.droppedMessages > 0 ? `\n자리가 모자라 오래된 메시지 ${ctx.droppedMessages}개는 이번에 보내지 않아요.` : "";
+    return {
+      pct,
+      level: pct >= 95 || ctx.droppedMessages > 0 ? "full" : pct >= 75 ? "high" : "ok",
+      title: `컨텍스트 ${pct}% 사용 (약 ${ctx.usedTokens.toLocaleString()} / ${ctx.limitTokens.toLocaleString()} 토큰)${dropped}`,
+    };
+  })();
 
   /** What the reply shows: its Korean translation unless the user asked for the original. */
   const shownText = (msg: Message, swipe: MessageSwipe | undefined) => {
@@ -700,8 +733,15 @@ export function ChatPage() {
   };
 
   /** "원문 보기 / 번역 보기" line above a translated reply, or "번역 다시" after a failure. */
-  const translationBar = (msg: Message, swipe: MessageSwipe | undefined) => {
+  const translationBar = (msg: Message, swipe: MessageSwipe | undefined, isEditing = false) => {
     if (msg.role !== "assistant" || !swipe) return null;
+    if (isEditing) {
+      return editingTranslation ? (
+        <div className={styles.trBar} role="status">
+          <GlobeIcon size={12} /> 번역만 고치는 중이에요. AI가 읽는 원문은 그대로 둬요.
+        </div>
+      ) : null;
+    }
     if (translatingIds[msg.id]) {
       return (
         <div className={styles.trBar} role="status">
@@ -731,6 +771,20 @@ export function ChatPage() {
         <button type="button" onClick={() => setOriginalShown((prev) => ({ ...prev, [swipe.id]: !orig }))}>
           {orig ? "번역 보기" : "원문 보기"}
         </button>
+        {!orig && (
+          <button
+            type="button"
+            disabled={streaming}
+            title="원문은 그대로 두고 화면에 보이는 한국어만 고쳐요"
+            onClick={() => {
+              setEditingTranslation(true);
+              setEditDraft(tr.text ?? "");
+              setEditingMsgId(msg.id);
+            }}
+          >
+            번역 고치기
+          </button>
+        )}
       </div>
     );
   };
@@ -754,23 +808,42 @@ export function ChatPage() {
     return text.length > 40 ? `${text.slice(0, 40)}…` : text;
   };
 
-  /** A message's trash button: always ask before deleting. */
+  /**
+   * A message's trash button. Asks first, and offers the wider and narrower ways to delete:
+   * every later message too, or (for a reply with several swipes) just the swipe on screen.
+   * Whatever goes can be put back from the room's trash for 30 days.
+   */
   const handleDeleteMessage = async (msg: Message) => {
-    const ok = await askConfirm({
+    const idx = messages.findIndex((m) => m.id === msg.id);
+    const fromHere = idx >= 0 ? messages.length - idx : 1;
+    const swipeNo = msg.swipes.findIndex((s) => s.id === msg.activeSwipeId) + 1;
+    const canDropSwipe = msg.role === "assistant" && msg.seq > 1 && msg.swipes.length > 1 && swipeNo > 0;
+    const answer = await askConfirm({
       title: "메시지 삭제",
-      message: `이 메시지를 삭제할까요?\n“${previewOf(msg)}”\n\n삭제한 메시지는 되돌릴 수 없어요.\n여러 개를 지우려면 위쪽의 '선택 삭제' 버튼을 써 보세요.`,
-      confirmText: "삭제",
+      message: `이 메시지를 삭제할까요?\n“${previewOf(msg)}”\n\n지운 메시지는 휴지통에 30일 동안 남아요.\n방 메뉴(☰) › 설정 › 휴지통에서 되살릴 수 있어요.`,
+      confirmText: canDropSwipe ? "메시지 통째로 삭제" : "이 메시지만 삭제",
+      choices: [
+        ...(canDropSwipe ? [{ key: "swipe", text: `이 답만 삭제 (${swipeNo}/${msg.swipes.length})` }] : []),
+        ...(fromHere > 1 ? [{ key: "after", text: `이후 전부 삭제 (${fromHere}개)` }] : []),
+      ],
       danger: true,
     });
-    if (!ok) return;
+    if (!answer) return;
     try {
-      await api(`/api/messages/${msg.id}`, { method: "DELETE" });
+      if (answer === "swipe") await api(`/api/swipes/${msg.activeSwipeId}`, { method: "DELETE" });
+      else await api(`/api/messages/${msg.id}${answer === "after" ? "?cascade=true" : ""}`, { method: "DELETE" });
     } catch (e) {
       toast(e instanceof Error ? e.message : "메시지를 삭제하지 못했어요");
       return;
     }
     await openChat(activeChat.id);
-    toast("메시지를 삭제했어요");
+    toast(
+      answer === "swipe"
+        ? "이 답만 휴지통으로 옮겼어요"
+        : answer === "after"
+          ? `메시지 ${fromHere}개를 휴지통으로 옮겼어요`
+          : "메시지를 휴지통으로 옮겼어요"
+    );
   };
 
   const startSelectMode = () => {
@@ -801,7 +874,7 @@ export function ChatPage() {
     if (ids.length === 0) return;
     const ok = await askConfirm({
       title: "선택한 메시지 삭제",
-      message: `메시지 ${ids.length}개를 삭제할까요?\n삭제한 메시지는 되돌릴 수 없어요.`,
+      message: `메시지 ${ids.length}개를 삭제할까요?\n지운 메시지는 휴지통에 30일 동안 남아요.`,
       confirmText: `${ids.length}개 삭제`,
       danger: true,
     });
@@ -814,7 +887,7 @@ export function ChatPage() {
       });
       exitSelectMode();
       await openChat(activeChat.id);
-      toast(`메시지 ${res.deleted}개를 삭제했어요`);
+      toast(`메시지 ${res.deleted}개를 휴지통으로 옮겼어요`);
     } catch (e) {
       toast(e instanceof Error ? e.message : "메시지를 삭제하지 못했어요");
     } finally {
@@ -896,11 +969,11 @@ export function ChatPage() {
   const handleSaveEdit = async (msgId: string) => {
     await api(`/api/messages/${msgId}`, {
       method: "PATCH",
-      body: JSON.stringify({ content: editDraft }),
+      body: JSON.stringify(editingTranslation ? { translationText: editDraft } : { content: editDraft }),
     });
     setEditingMsgId(null);
     await openChat(activeChat.id);
-    toast("메시지를 수정했어요");
+    toast(editingTranslation ? "번역을 고쳤어요. 원문은 그대로예요." : "메시지를 수정했어요");
   };
 
   const handleBranchAt = async (msg: Message) => {
@@ -1050,7 +1123,7 @@ export function ChatPage() {
 
       {/* Messages Scroll Surface */}
       {/* Phones: swiping left → right over the chat opens the room menu too. */}
-      <div ref={scrollRef} className={styles.scrollArea} {...swipeRightHandlers(() => setDrawerOpen(true), !drawerOpen && !selectMode)}>
+      <div ref={scrollRef} className={styles.scrollArea} onScroll={onChatScroll} {...swipeRightHandlers(() => setDrawerOpen(true), !drawerOpen && !selectMode)}>
         <div
           className={isTalk ? styles.talkCol : styles.novelCol}
           style={isTalk ? undefined : { maxWidth: `${settings.contentWidth || 700}px` }}
@@ -1113,7 +1186,7 @@ export function ChatPage() {
                     )}
 
                     {reasoningPanel(activeSwipe?.id)}
-                    {!isEditing && translationBar(msg, activeSwipe)}
+                    {translationBar(msg, activeSwipe, isEditing)}
 
                     {isEditing ? (
                       <div className={styles.editBox}>
@@ -1181,6 +1254,7 @@ export function ChatPage() {
                         <button
                           onClick={() => {
                             setEditingMsgId(msg.id);
+                            setEditingTranslation(false);
                             setEditDraft(msg.content);
                           }}
                           title="수정"
@@ -1270,6 +1344,7 @@ export function ChatPage() {
                       <button
                         onClick={() => {
                           setEditingMsgId(msg.id);
+                          setEditingTranslation(false);
                           setEditDraft(msg.content);
                         }}
                         title="수정"
@@ -1337,7 +1412,7 @@ export function ChatPage() {
                   </div>
                 )}
                 {reasoningPanel(activeSwipe?.id)}
-                {!isEditing && translationBar(msg, activeSwipe)}
+                {translationBar(msg, activeSwipe, isEditing)}
                 {isEditing ? (
                   <div className={styles.editBox}>
                     <textarea
@@ -1397,6 +1472,7 @@ export function ChatPage() {
                     <button
                       onClick={() => {
                         setEditingMsgId(msg.id);
+                        setEditingTranslation(false);
                         setEditDraft(msg.content);
                       }}
                       title="수정"
@@ -1547,6 +1623,11 @@ export function ChatPage() {
       {/* Bottom Platform Composer */}
       <div className={styles.composerWrap}>
         <div className={styles.composerInner}>
+          {awayFromBottom && (
+            <button type="button" className={styles.toBottomBtn} onClick={scrollToBottom} aria-label="맨 아래로" title="맨 아래로">
+              <ChevronDownIcon size={17} />
+            </button>
+          )}
           {selectMode ? (
             <div className={styles.selectBar} role="toolbar" aria-label="선택 삭제">
               <span className={styles.selectCount}>
@@ -1778,7 +1859,9 @@ export function ChatPage() {
               <div className={styles.sendGroup}>
                 <button
                   className={styles.modelPill}
-                  title={currentConnLabel ? `${currentModel?.displayName} · ${currentConnLabel}` : "모델 바꾸기"}
+                  title={[currentConnLabel ? `${currentModel?.displayName} · ${currentConnLabel}` : "모델 바꾸기", ctxGauge?.title]
+                    .filter(Boolean)
+                    .join("\n")}
                   onClick={(e) => {
                     e.stopPropagation();
                     setModelPopoverOpen((v) => !v);
@@ -1790,6 +1873,11 @@ export function ChatPage() {
                   />
                   <span>{currentModel?.displayName ?? "연습 엔진"}</span>
                   <ChevronDownIcon size={13} />
+                  {ctxGauge && (
+                    <i className={styles.ctxGauge} data-level={ctxGauge.level} aria-hidden="true">
+                      <i style={{ width: `${ctxGauge.pct}%` }} />
+                    </i>
+                  )}
                 </button>
 
                 <button

@@ -7,6 +7,7 @@ export const providerKindSchema = z.enum([
   "gemini",
   "openrouter",
   "deepseek",
+  "nanogpt",
   "linkapi",
   "aihubmix",
   "cometapi",
@@ -238,6 +239,8 @@ export interface ChatCostEstimate {
     maxOutputKrw: number;
     userBufferTokens: number;
   };
+  /** How full the room for sent text is (for the gauge on the model button). */
+  context: { usedTokens: number; limitTokens: number; droppedMessages: number };
   avgTotalKrw: number;
   maxTotalKrw: number;
   avgTotalUsd: number;

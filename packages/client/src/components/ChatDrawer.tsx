@@ -667,6 +667,9 @@ function PresetTab({
           label="프리셋 옵션 · 답 길이 · 선택지"
           onClick={() => openModal("output")}
         />
+        {stage >= 3 && (
+          <MenuRow icon={<LayersIcon size={16} />} label="보낸 내용 보기 (AI에게 가는 글)" onClick={() => openModal("prompt")} />
+        )}
       </div>
     </>
   );
@@ -1110,7 +1113,7 @@ function ChatTab({
   const deleteRoom = async () => {
     const ok = await askConfirm({
       title: "이 대화를 지울까요?",
-      message: "메시지와 기억이 모두 지워지고 되돌릴 수 없어요.",
+      message: "메시지와 기억, 휴지통, 이 방에서만 쓰인 그림이 모두 지워지고 되돌릴 수 없어요.",
       confirmText: "지우기",
       danger: true,
     });
@@ -1244,6 +1247,11 @@ function ChatTab({
           <span className={styles.grow}>JSONL로 내보내기 (다른 앱용)</span>
           <ChevronRightIcon size={15} />
         </a>
+      </div>
+
+      <h4 className={styles.h4}>지운 메시지</h4>
+      <div className={styles.menuList}>
+        <MenuRow icon={<TrashIcon size={16} />} label="휴지통 (30일 안에 되살리기)" onClick={() => openModal("trash")} />
       </div>
 
       <h4 className={`${styles.h4} ${styles.danger}`}>위험한 곳</h4>

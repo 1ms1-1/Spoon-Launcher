@@ -24,7 +24,7 @@ export function ConfirmModal() {
     >
       <div
         className="modal-box"
-        style={{ maxWidth: 400 }}
+        style={{ maxWidth: confirmDialog.choices?.length ? 480 : 400 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
@@ -56,6 +56,7 @@ export function ConfirmModal() {
             padding: "12px 18px 16px",
             display: "flex",
             justifyContent: "flex-end",
+            flexWrap: "wrap",
             gap: 8,
             borderTop: "1px solid var(--sp-border)",
             background: "var(--sp-surface)",
@@ -64,6 +65,16 @@ export function ConfirmModal() {
           <button className="btn btn-surface" onClick={() => resolveConfirm(false)}>
             {confirmDialog.cancelText || "취소"}
           </button>
+          {confirmDialog.choices?.map((ch) => (
+            <button
+              key={ch.key}
+              className="btn btn-surface"
+              style={confirmDialog.danger ? { color: "#ef4444" } : undefined}
+              onClick={() => resolveConfirm(ch.key)}
+            >
+              {ch.text}
+            </button>
+          ))}
           <button
             className={`btn ${confirmDialog.danger ? "btn-danger" : "btn-primary"}`}
             style={

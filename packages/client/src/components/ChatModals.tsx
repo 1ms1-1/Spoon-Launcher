@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   choicePickIds,
   estimateTokens,
@@ -36,7 +36,7 @@ import {
 } from "./Icons";
 import styles from "./ChatModals.module.css";
 
-export type ChatModalKind = null | "impersonate" | "album" | "viewer" | "memory" | "board" | "output" | "setups" | "bookmarks";
+export type ChatModalKind = null | "impersonate" | "album" | "viewer" | "memory" | "board" | "output" | "setups" | "bookmarks" | "prompt" | "trash";
 
 export function ChatModals({
   kind,
@@ -55,7 +55,7 @@ export function ChatModals({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
-        className={`${styles.modalCard} ${kind === "memory" || kind === "board" ? styles.modalCardWide : ""}`}
+        className={`${styles.modalCard} ${kind === "memory" || kind === "board" || kind === "prompt" ? styles.modalCardWide : ""}`}
         onClick={(e) => e.stopPropagation()}
       >
         {kind === "impersonate" && (
@@ -69,6 +69,8 @@ export function ChatModals({
         {kind === "output" && <OutputSettingsSheet onClose={onClose} />}
         {kind === "setups" && <RoomSetupsSheet onClose={onClose} />}
         {kind === "bookmarks" && <BookmarksSheet onClose={onClose} onJumpToMessage={onJumpToMessage} />}
+        {kind === "prompt" && <PromptPeekSheet onClose={onClose} />}
+        {kind === "trash" && <TrashSheet onClose={onClose} />}
       </div>
     </div>
   );
@@ -1867,5 +1869,210 @@ export function BasicStatusPromptModal() {
         </div>
       </div>
     </div>
+  );
+}
+
+/* ── 보낸 내용 보기: 다음 답을 받을 때 AI에게 실제로 가는 글 ── */
+interface PromptPeek {
+  messages: Array<{ role: string; content: unknown }>;
+  estimatedTokens: number;
+  inputLimitTokens: number;
+  droppedMessages: number;
+}
+
+const PROMPT_ROLE_LABEL: Record<string, string> = { system: "규칙 · 설정", user: "나", assistant: "AI" };
+
+function PromptPeekSheet({ onClose }: { onClose: () => void }) {
+  const { activeChat, toast } = useSpoonStore();
+  const [peek, setPeek] = useState<PromptPeek | null>(null);
+  const [error, setError] = useState("");
+  const chatId = activeChat?.id;
+
+  useEffect(() => {
+    if (!chatId) return;
+    let cancelled = false;
+    api<PromptPeek>(`/api/generation/preview/${chatId}`)
+      .then((p) => !cancelled && setPeek(p))
+      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : "불러오지 못했어요"));
+    return () => {
+      cancelled = true;
+    };
+  }, [chatId]);
+
+  const textOf = (content: unknown) => (typeof content === "string" ? content : JSON.stringify(content, null, 2));
+  const copyAll = async () => {
+    if (!peek) return;
+    const all = peek.messages.map((m) => `[${m.role}]\n${textOf(m.content)}`).join("\n\n");
+    toast((await copyText(all)) ? "전체를 복사했어요" : "복사하지 못했어요");
+  };
+
+  return (
+    <>
+      <div className={styles.header}>
+        <div className={styles.titleRow}>
+          <LayersIcon size={17} />
+          <strong>보낸 내용 보기</strong>
+          {peek && <span className="badge">약 {peek.estimatedTokens.toLocaleString()} 토큰</span>}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button className="btn btn-soft btn-sm" onClick={() => void copyAll()} disabled={!peek}>
+            <CopyIcon size={13} />
+            전체 복사
+          </button>
+          <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label="닫기">
+            <CloseIcon size={17} />
+          </button>
+        </div>
+      </div>
+      <div className={styles.body}>
+        <div className={styles.infoBox}>
+          <p style={{ margin: 0 }}>
+            다음 답을 받을 때 AI에게 가는 글 그대로예요. 프리셋 · 캐릭터 · 로어북 · 기억이 어떻게 합쳐지는지 확인할 수 있어요.
+            {peek && peek.droppedMessages > 0 && ` 자리가 모자라 오래된 메시지 ${peek.droppedMessages}개는 빠졌어요.`}
+          </p>
+        </div>
+        {error && <div className={styles.emptyBox}>{error}</div>}
+        {!peek && !error && <div className={styles.emptyBox}>불러오는 중...</div>}
+        {peek?.messages.map((m, i) => (
+          <div key={i} className={styles.peekBlock}>
+            <div className={styles.peekRole} data-role={m.role}>
+              {PROMPT_ROLE_LABEL[m.role] ?? m.role}
+            </div>
+            <pre className={styles.peekText}>{textOf(m.content)}</pre>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/* ── 휴지통: 지운 메시지를 30일 안에 되살리기 ── */
+interface TrashBatchItem {
+  id: string;
+  kind: "messages" | "swipe";
+  count: number;
+  preview: string;
+  deletedAt: string;
+  expiresAt: string;
+}
+
+function TrashSheet({ onClose }: { onClose: () => void }) {
+  const { activeChat, openChat, toast, askConfirm } = useSpoonStore();
+  const [items, setItems] = useState<TrashBatchItem[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const chatId = activeChat?.id;
+
+  const load = async () => {
+    if (!chatId) return;
+    try {
+      setItems(await api<TrashBatchItem[]>(`/api/chats/${chatId}/trash`));
+    } catch {
+      setItems([]);
+    }
+  };
+  useEffect(() => {
+    void load();
+  }, [chatId]);
+  if (!chatId) return null;
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await work();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "처리하지 못했어요");
+    } finally {
+      setBusy(false);
+      await load();
+    }
+  };
+
+  const restore = (it: TrashBatchItem) =>
+    run(async () => {
+      const res = await api<{ restored: number; appended: boolean }>(`/api/trash/${it.id}/restore`, { method: "POST" });
+      await openChat(chatId);
+      toast(
+        it.kind === "swipe"
+          ? "지웠던 답을 되살렸어요. 좌우로 넘겨서 볼 수 있어요."
+          : res.appended
+            ? `메시지 ${res.restored}개를 되살렸어요. 원래 자리에 새 메시지가 있어서 맨 끝에 붙였어요.`
+            : `메시지 ${res.restored}개를 원래 자리로 되살렸어요`
+      );
+    });
+
+  const purge = async (it: TrashBatchItem) => {
+    const ok = await askConfirm({
+      title: "완전히 지울까요?",
+      message: `“${it.preview}”\n\n휴지통에서도 사라지고 되돌릴 수 없어요.`,
+      confirmText: "완전히 지우기",
+      danger: true,
+    });
+    if (ok) await run(() => api(`/api/trash/${it.id}`, { method: "DELETE" }));
+  };
+
+  const empty = async () => {
+    const ok = await askConfirm({
+      title: "휴지통 비우기",
+      message: "이 대화의 휴지통을 모두 비울까요?\n되돌릴 수 없어요.",
+      confirmText: "비우기",
+      danger: true,
+    });
+    if (ok) await run(() => api(`/api/chats/${chatId}/trash`, { method: "DELETE" }));
+  };
+
+  const daysLeft = (iso: string) => Math.max(1, Math.ceil((new Date(iso).getTime() - Date.now()) / 86_400_000));
+
+  return (
+    <>
+      <div className={styles.header}>
+        <div className={styles.titleRow}>
+          <TrashIcon size={17} />
+          <strong>휴지통</strong>
+          {items && <span className="badge">{items.length}건</span>}
+        </div>
+        <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label="닫기">
+          <CloseIcon size={17} />
+        </button>
+      </div>
+      <div className={styles.body}>
+        <div className={styles.infoBox}>
+          <p style={{ margin: 0 }}>이 대화에서 지운 메시지가 30일 동안 여기 남아요. 그 뒤에는 저절로 사라져요.</p>
+        </div>
+        {items === null ? (
+          <div className={styles.emptyBox}>불러오는 중...</div>
+        ) : items.length === 0 ? (
+          <div className={styles.emptyBox}>휴지통이 비어 있어요.</div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {items.map((it) => (
+              <div key={it.id} className={styles.noteRow} style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+                <div className={styles.rowBetween}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span className="badge badge-accent">{it.kind === "swipe" ? "답 1개" : `메시지 ${it.count}개`}</span>
+                    <span className={styles.muted}>
+                      {new Date(it.deletedAt).toLocaleString("ko-KR", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                      {" · "}
+                      {daysLeft(it.expiresAt)}일 남음
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: 5 }}>
+                    <button className="btn btn-soft btn-sm" disabled={busy} onClick={() => void restore(it)}>
+                      되살리기
+                    </button>
+                    <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void purge(it)} aria-label="완전히 지우기">
+                      <TrashIcon size={13} />
+                    </button>
+                  </div>
+                </div>
+                <div style={{ fontSize: 13, lineHeight: 1.55, color: "var(--sp-text-2)", overflowWrap: "anywhere" }}>{it.preview}</div>
+              </div>
+            ))}
+            <button className="btn btn-surface btn-sm" style={{ alignSelf: "flex-end" }} disabled={busy} onClick={() => void empty()}>
+              휴지통 비우기
+            </button>
+          </div>
+        )}
+      </div>
+    </>
   );
 }

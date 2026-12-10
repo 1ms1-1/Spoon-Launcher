@@ -22,6 +22,7 @@ const PROVIDER_ICON_MAP: Record<string, string> = {
   openai: openaiIcon,
   deepseek: deepseekIcon,
   openrouter: openrouterIcon,
+  nanogpt: newapiIcon,
   linkapi: newapiIcon,
   aihubmix: newapiIcon,
   cometapi: newapiIcon,

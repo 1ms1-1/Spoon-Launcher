@@ -390,6 +390,20 @@ export function runMigrations(db: DatabaseSync): void {
   if (!charCols.some((c) => c.name === "appearance")) {
     db.exec("ALTER TABLE characters ADD COLUMN appearance TEXT NOT NULL DEFAULT '';");
   }
+  // Deleted messages and swipes, kept for 30 days so they can be put back. One row is one delete
+  // action; payload holds the message and swipe rows as they were ({messages, swipes}).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS message_trash (
+      id TEXT PRIMARY KEY,
+      chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL DEFAULT 'messages',
+      item_count INTEGER NOT NULL DEFAULT 0,
+      preview TEXT NOT NULL DEFAULT '',
+      payload TEXT NOT NULL,
+      deleted_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_message_trash_chat ON message_trash(chat_id, deleted_at);
+  `);
 }
 
 export function nowIso(): string {

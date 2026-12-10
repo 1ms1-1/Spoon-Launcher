@@ -46,7 +46,7 @@ AI 캐릭터 채팅을 처음 해 보는 사람을 위한 개인용 채팅 앱�
 | 답 스타일 다듬기 | **프리셋**, **로어북**(설정집), **페르소나**(나의 설정), **유저 노트**. 3단계에서는 **정규식**으로 답 모양을 바꿀 수 있어요. |
 | 다른 앱으로 옮기기 · 백업 | **이사 센터**에서 Marinara · SillyTavern 계열로 내보내거나, 스푼 런처 전체를 백업하고 복원해요. |
 
-연결할 수 있는 AI 서비스: Anthropic(Claude), OpenAI, Google Gemini, OpenRouter, DeepSeek, OpenAI 호환 중계 서비스(직접 주소 입력) 등.
+연결할 수 있는 AI 서비스: Anthropic(Claude), OpenAI, Google Gemini, OpenRouter, NanoGPT, DeepSeek, OpenAI 호환 중계 서비스(직접 주소 입력) 등.
 SillyTavern 형식의 캐릭터 카드, 프리셋, 로어북, 정규식을 불러올 수 있어요.
 
 ---

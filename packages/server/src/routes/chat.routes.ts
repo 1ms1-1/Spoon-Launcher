@@ -44,6 +44,16 @@ import { resolveModelConfig, streamCompletion } from "../services/providers.js";
 import { parseSceneBoard } from "../services/scene-board.js";
 import { parseIdList } from "../core/id-list.js";
 import { parseTranslation, translateSwipe } from "../services/translate.js";
+import {
+  assetNamesOfChat,
+  emptyTrash,
+  listTrash,
+  purgeTrash,
+  removeUnreferencedAssets,
+  restoreTrash,
+  trashMessages,
+  trashSwipe,
+} from "../services/message-trash.js";
 
 export const chatRoutes = new Hono();
 
@@ -362,7 +372,11 @@ chatRoutes.patch("/chats/:id", async (c) => {
 });
 
 chatRoutes.delete("/chats/:id", (c) => {
-  getDb().prepare("DELETE FROM chats WHERE id = ?").run(c.req.param("id"));
+  const id = c.req.param("id");
+  // The room's pictures (illustrations, selfies, attached photos) go with it, unless something else still uses them.
+  const assetNames = assetNamesOfChat(id);
+  getDb().prepare("DELETE FROM chats WHERE id = ?").run(id);
+  removeUnreferencedAssets(assetNames);
   return c.json({ ok: true });
 });
 
@@ -545,6 +559,15 @@ chatRoutes.patch("/messages/:id", async (c) => {
     // An edited reply's old translation no longer matches it.
     db.prepare("UPDATE swipes SET content = ?, translation = NULL WHERE id = ?").run(String(body.content), msg.active_swipe_id as string);
   }
+  // "번역만 고치기": only the Korean shown on screen changes; the original the AI reads stays as it is.
+  if (typeof body.translationText === "string" && body.content === undefined) {
+    const sw = db.prepare("SELECT translation FROM swipes WHERE id = ?").get(msg.active_swipe_id as string) as
+      | { translation: string | null }
+      | undefined;
+    const prev = parseTranslation(sw?.translation);
+    const next = { from: prev?.from ?? "", model: prev?.model, text: body.translationText, at: nowIso() };
+    db.prepare("UPDATE swipes SET translation = ? WHERE id = ?").run(JSON.stringify(next), msg.active_swipe_id as string);
+  }
   if (body.activeSwipeId) {
     db.prepare("UPDATE messages SET active_swipe_id = ?, updated_at = ? WHERE id = ?").run(
       String(body.activeSwipeId),
@@ -579,6 +602,8 @@ chatRoutes.post("/messages/:id/translate", async (c) => {
   return c.json({ ok: true, data: { translation: t } });
 });
 
+// Deleted messages go to the room's trash for 30 days. `cascade=true` takes every later message too.
+// `discard=true` skips the trash: the text went back into the input box, so nothing is lost.
 chatRoutes.delete("/messages/:id", (c) => {
   const id = c.req.param("id");
   const db = getDb();
@@ -586,15 +611,46 @@ chatRoutes.delete("/messages/:id", (c) => {
     | { chat_id: string; seq: number }
     | undefined;
   if (!msg) return c.json({ ok: false, error: "메시지를 찾을 수 없습니다." }, 404);
-  const cascade = c.req.query("cascade") === "true";
-  if (cascade) {
-    db.prepare("DELETE FROM messages WHERE chat_id = ? AND seq >= ?").run(msg.chat_id, msg.seq);
-  } else {
+  let deleted = 1;
+  if (c.req.query("discard") === "true") {
     db.prepare("DELETE FROM messages WHERE id = ?").run(id);
+  } else {
+    const ids =
+      c.req.query("cascade") === "true"
+        ? (db.prepare("SELECT id FROM messages WHERE chat_id = ? AND seq >= ?").all(msg.chat_id, msg.seq) as Array<{ id: string }>).map(
+            (r) => r.id
+          )
+        : [id];
+    deleted = trashMessages(msg.chat_id, ids);
   }
   refreshChatSummary(msg.chat_id);
+  return c.json({ ok: true, data: { deleted } });
+});
+
+// "이 답만 삭제": one swipe of a reply that has several. The reply shows a neighbouring swipe after.
+chatRoutes.delete("/swipes/:id", (c) => {
+  const res = trashSwipe(c.req.param("id"));
+  if ("error" in res) return c.json({ ok: false, error: res.error }, 400);
+  refreshChatSummary(res.chatId);
+  return c.json({ ok: true, data: res });
+});
+
+// The room's trash: what was deleted in the last 30 days, newest first.
+chatRoutes.get("/chats/:id/trash", (c) => c.json({ ok: true, data: listTrash(c.req.param("id")) }));
+
+chatRoutes.post("/trash/:id/restore", (c) => {
+  const res = restoreTrash(c.req.param("id"));
+  if ("error" in res) return c.json({ ok: false, error: res.error }, 400);
+  refreshChatSummary(res.chatId);
+  return c.json({ ok: true, data: res });
+});
+
+chatRoutes.delete("/trash/:id", (c) => {
+  if (!purgeTrash(c.req.param("id"))) return c.json({ ok: false, error: "휴지통에서 찾을 수 없어요." }, 404);
   return c.json({ ok: true });
 });
+
+chatRoutes.delete("/chats/:id/trash", (c) => c.json({ ok: true, data: { removed: emptyTrash(c.req.param("id")) } }));
 
 // Delete several messages of one chat at once ("선택 삭제"). Ids from other chats are ignored.
 chatRoutes.post("/chats/:id/messages/delete", async (c) => {
@@ -606,11 +662,9 @@ chatRoutes.post("/chats/:id/messages/delete", async (c) => {
   const db = getDb();
   const chat = db.prepare("SELECT id FROM chats WHERE id = ?").get(chatId);
   if (!chat) return c.json({ ok: false, error: "채팅방을 찾을 수 없습니다." }, 404);
-  const result = db
-    .prepare("DELETE FROM messages WHERE chat_id = ? AND id IN (SELECT value FROM json_each(?))")
-    .run(chatId, JSON.stringify(ids));
+  const deleted = trashMessages(chatId, ids);
   refreshChatSummary(chatId);
-  return c.json({ ok: true, data: { deleted: Number(result.changes) } });
+  return c.json({ ok: true, data: { deleted } });
 });
 
 // Generation (SSE Streaming: new reply, regenerate swipe, continue, impersonate)
@@ -1023,6 +1077,11 @@ chatRoutes.get("/chats/:id/cost-estimate", (c) => {
       maxOutputTokens: bd.maxOutputTokens,
       maxOutputKrw: maxOutKrw,
       userBufferTokens: bd.userBufferTokens,
+    },
+    context: {
+      usedTokens: assembled.estimatedTokens,
+      limitTokens: assembled.inputLimitTokens,
+      droppedMessages: assembled.droppedMessages,
     },
     avgTotalKrw: toKrw1(avgTotalUsd),
     maxTotalKrw: toKrw1(maxTotalUsd),

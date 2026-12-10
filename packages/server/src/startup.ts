@@ -10,6 +10,7 @@ import { enableServerLogOutput } from "./core/logger.js";
 import { ensureInitialSeed } from "./core/seed.js";
 import { refreshPriceCatalog } from "./services/pricing-catalog.js";
 import { startProactiveScheduler } from "./services/proactive.js";
+import { purgeExpiredTrash } from "./services/message-trash.js";
 
 function warnAboutExposedSetup() {
   const isLocalOnly = config.host === "127.0.0.1" || config.host === "localhost" || config.host === "::1";
@@ -31,6 +32,12 @@ export function appRoutesInit() {
   getDb();
   ensureInitialSeed();
   startProactiveScheduler();
+  // Messages deleted more than 30 days ago leave the trash for good.
+  try {
+    purgeExpiredTrash();
+  } catch {
+    // Not worth stopping the start for; the next look at a trash tries again.
+  }
   void refreshPriceCatalog(false).catch(() => {});
 
   const app = createApp();

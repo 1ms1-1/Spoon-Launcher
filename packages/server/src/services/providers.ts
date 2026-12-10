@@ -814,13 +814,21 @@ export async function fetchProviderModels(
         }));
     }
 
-    const url = `${resolvedBase}/models`;
+    // NanoGPT gives readable names only in its detailed list.
+    const url = provider === "nanogpt" ? `${resolvedBase}/models?detailed=true` : `${resolvedBase}/models`;
     const res = await fetch(url, {
       headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {},
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = (await res.json()) as { data?: Array<{ id: string; name?: string }> };
-    return (json.data ?? []).slice(0, 120).map((m) => ({
+    const listed = json.data ?? [];
+    // Its list runs to hundreds with little-known models first, so the big makers go to the front.
+    if (provider === "nanogpt") {
+      const rank = (id: string) =>
+        /^(anthropic\/claude-|google\/gemini-|openai\/gpt-\d|deepseek\/deepseek-)/.test(id) && !/:|uncensored|abliterated/.test(id) ? 0 : 1;
+      listed.sort((a, b) => rank(a.id) - rank(b.id));
+    }
+    return listed.slice(0, 120).map((m) => ({
       modelId: m.id,
       displayName: m.name || m.id,
     }));
@@ -858,6 +866,16 @@ export async function testProviderConnection(
       if (!res.ok) return { ok: false, message: `인증 실패 (HTTP ${res.status})`, modelCount: 0 };
       const data = (await res.json()) as { models?: unknown[] };
       return { ok: true, message: "Google Gemini 연결 성공!", modelCount: data.models?.length ?? 2 };
+    }
+    if (provider === "nanogpt" && /\/api\/v1$/.test(resolvedBase)) {
+      // Its model list is open to everyone, so a wrong key would pass; the balance check needs the key.
+      const keyCheck = await fetch(`${resolvedBase.replace(/\/v1$/, "")}/check-balance`, {
+        method: "POST",
+        headers: { "x-api-key": apiKey, "content-type": "application/json" },
+      });
+      if (keyCheck.status === 401 || keyCheck.status === 403) {
+        return { ok: false, message: `인증 실패 (HTTP ${keyCheck.status}). API 키를 다시 확인해 주세요.`, modelCount: 0 };
+      }
     }
     const url = `${resolvedBase}/models`;
     const res = await fetch(url, {

@@ -906,3 +906,56 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+
+/* "맨 아래로": shown only after scrolling up, floating just above the input box */
+.toBottomBtn {
+  position: absolute;
+  right: 4px;
+  top: -46px;
+  z-index: 5;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--sp-text-2);
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+}
+
+.toBottomBtn:hover {
+  color: var(--sp-accent);
+}
+
+/* Context gauge: a thin line along the bottom of the model button */
+.modelPill {
+  position: relative;
+}
+
+.ctxGauge {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  overflow: hidden;
+}
+
+.ctxGauge i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.ctxGauge[data-level="high"] i {
+  background: #f59e0b;
+}
+
+.ctxGauge[data-level="full"] i {
+  background: #ef4444;
+}
